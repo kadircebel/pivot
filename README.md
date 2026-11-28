@@ -36,7 +36,7 @@ Uygulamayı herhangi bir derleme yapmadan doğrudan Android TV veya TV Box cihaz
 - **2GB RAM ve Mali-G31 Optimizasyonu:**
   - Düşük donanımlı TV kutuları (Next Start 4K, Xiaomi Mi Box vb.) için `backBufferDurationMs: 0`, sabitlenmiş `useMemo` kaynak referansları, tam ekran oynatmada sıfır gereksiz re-render ve bellek uyarılarına duyarlı oturum önbelleği.
 - **Çoklu Kaynak Mimarisi (Multi-Source Provider Pattern):**
-  - `IMovieSourceProvider` ve `ProviderRegistry` altyapısı ile 7 farklı film/dizi kaynağı arasında anında geçiş (`Filmmodu Cafe`, `Filmmodu`, `FilmizleBabam`, `Sine5`, `İzlefilm`, `HDFilmCehennemi`, `123Movies (EN)`).
+  - `IMovieSourceProvider` ve `ProviderRegistry` altyapısı ile 7 farklı film/dizi kaynağı arasında anında geçiş.
 
 ---
 
