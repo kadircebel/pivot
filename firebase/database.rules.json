@@ -1,0 +1,40 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      ".read": false,
+      ".write": false,
+      "$roomCode": {
+        ".read": false,
+        ".write": "auth != null && ((!data.exists() && newData.child('gate/hostUid').val() === auth.uid) || data.child('gate/hostUid').val() === auth.uid)",
+        "gate": {
+          ".read": "auth != null",
+          ".write": "auth != null && ((!data.exists() && newData.child('hostUid').val() === auth.uid) || data.child('hostUid').val() === auth.uid)"
+        },
+        "joinRequests": {
+          ".read": "auth != null && root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid",
+          "$reqUid": {
+            ".read": "auth != null && (auth.uid === $reqUid || root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid)",
+            ".write": "auth != null && ((auth.uid === $reqUid && root.child('rooms').child($roomCode).child('gate').exists() && root.child('rooms').child($roomCode).child('gate/locked').val() !== true) || root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid)"
+          }
+        },
+        "members": {
+          ".read": "auth != null && (root.child('rooms').child($roomCode).child('members').child(auth.uid).exists() || root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid)",
+          "$memberUid": {
+            ".read": "auth != null && (auth.uid === $memberUid || root.child('rooms').child($roomCode).child('members').child(auth.uid).exists() || root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid)",
+            ".write": "auth != null && (root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid || (auth.uid === $memberUid && (!newData.exists() || data.exists())))"
+          }
+        },
+        "media": {
+          ".read": "auth != null && (root.child('rooms').child($roomCode).child('members').child(auth.uid).exists() || root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid)",
+          ".write": "auth != null && root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid"
+        },
+        "playback": {
+          ".read": "auth != null && (root.child('rooms').child($roomCode).child('members').child(auth.uid).exists() || root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid)",
+          ".write": "auth != null && (root.child('rooms').child($roomCode).child('members').child(auth.uid).exists() || root.child('rooms').child($roomCode).child('gate/hostUid').val() === auth.uid)"
+        }
+      }
+    }
+  }
+}

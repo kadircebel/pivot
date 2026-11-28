@@ -24,6 +24,21 @@ import {
   resolveSubtitleNameAndLanguage,
   SubtitleCue,
 } from '../services/streamExtractor';
+import {
+  ActiveWatchPartySession,
+  approveJoinRequest,
+  createWatchPartyRoom,
+  formatRoomCode,
+  getWatchPartyNickname,
+  leaveWatchPartyRoom,
+  rejectJoinRequest,
+  sendPlaybackSync,
+  setMemberReady,
+  setRoomLocked,
+  subscribeToRoom,
+  WatchPartyMediaPayload,
+  WatchPartyRoomSnapshot,
+} from '../services/watchPartyService';
 import { PlayerIconName, TVPlayerIcon } from './TVPlayerIcons';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -47,10 +62,13 @@ interface TVVideoPlayerProps {
   onSwitchSource: (source: VideoSourceOption, index: number) => void;
   hasNextEpisode?: boolean;
   onNextEpisode?: () => void;
+  watchPartyMedia?: WatchPartyMediaPayload;
+  initialWatchPartySession?: ActiveWatchPartySession | null;
+  onWatchPartyExit?: () => void;
 }
 
 type AspectRatioMode = 'contain' | 'cover' | 'zoom' | 'stretch';
-type DrawerType = 'audio' | 'subtitle' | 'sources' | 'aspect' | null;
+type DrawerType = 'audio' | 'subtitle' | 'sources' | 'aspect' | 'watchParty' | null;
 type ControlId =
   | 'back'
   | 'scrubber'
@@ -59,7 +77,8 @@ type ControlId =
   | 'subtitle'
   | 'aspect'
   | 'sources'
-  | 'nextEp';
+  | 'nextEp'
+  | 'watchParty';
 
 interface TVControlButtonProps {
   id: ControlId;
@@ -67,8 +86,14 @@ interface TVControlButtonProps {
   icon: PlayerIconName;
   active?: boolean;
   featured?: boolean;
+  disabled?: boolean;
   hasPreferredFocus?: boolean;
   buttonRef?: React.Ref<any>;
+  nextFocusLeft?: number;
+  nextFocusRight?: number;
+  nextFocusUp?: number;
+  nextFocusDown?: number;
+  onLayout?: () => void;
   onFocusId: (id: ControlId) => void;
   onPress: () => void;
 }
@@ -83,8 +108,14 @@ const TVControlButton: React.FC<TVControlButtonProps> = React.memo(
     icon,
     active,
     featured,
+    disabled,
     hasPreferredFocus,
     buttonRef,
+    nextFocusLeft,
+    nextFocusRight,
+    nextFocusUp,
+    nextFocusDown,
+    onLayout,
     onFocusId,
     onPress,
   }) => {
@@ -115,9 +146,14 @@ const TVControlButton: React.FC<TVControlButtonProps> = React.memo(
     return (
       <Pressable
         ref={buttonRef}
-        focusable={true}
-        hasTVPreferredFocus={hasPreferredFocus}
+        focusable={!disabled}
+        hasTVPreferredFocus={!disabled && hasPreferredFocus}
         android_disableSound={true}
+        nextFocusLeft={nextFocusLeft}
+        nextFocusRight={nextFocusRight}
+        nextFocusUp={nextFocusUp}
+        nextFocusDown={nextFocusDown}
+        onLayout={onLayout}
         onFocus={handleFocus}
         onBlur={handleBlur}
         onPress={onPress}
@@ -337,8 +373,11 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
   onSwitchSource,
   hasNextEpisode,
   onNextEpisode,
+  watchPartyMedia,
+  initialWatchPartySession,
+  onWatchPartyExit,
 }) => {
-  const [paused, setPaused] = useState(false);
+  const [paused, setPaused] = useState(() => Boolean(initialWatchPartySession));
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffering, setBuffering] = useState(true);
@@ -348,8 +387,28 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
   const currentTimeRef = useRef(0);
   const durationRef = useRef(0);
   const controlsVisibleRef = useRef(true);
-  const pausedRef = useRef(false);
+  const pausedRef = useRef(Boolean(initialWatchPartySession));
   const bufferingRef = useRef(true);
+  const hasLoadedRef = useRef(false);
+
+  // Birlikte Izle (Watch Party) canli senkron durumu
+  const [wpSession, setWpSession] = useState<ActiveWatchPartySession | null>(
+    initialWatchPartySession || null
+  );
+  const [wpRoomState, setWpRoomState] = useState<WatchPartyRoomSnapshot | null>(
+    null
+  );
+  const [wpBusy, setWpBusy] = useState<boolean>(false);
+  const wpSessionRef = useRef<ActiveWatchPartySession | null>(
+    initialWatchPartySession || null
+  );
+  const wpReadySentRef = useRef<boolean>(false);
+  const lastProcessedSyncTsRef = useRef<number>(0);
+  const lastProcessedSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    wpSessionRef.current = wpSession;
+  }, [wpSession]);
 
   // En-boy goruntu orani: Varsayilan 16:9 Tam Ekran 'cover'
   const [aspectRatio, setAspectRatio] = useState<AspectRatioMode>('cover');
@@ -374,6 +433,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
   // Netflix tarzi sag yan cekmece
   const [drawerType, setDrawerType] = useState<DrawerType>(null);
   const drawerAnim = useRef(new Animated.Value(DRAWER_WIDTH)).current;
+  const drawerClosingRef = useRef(false);
 
   // Odak yonetimi
   const [preferredFocusKey, setPreferredFocusKey] = useState<ControlId>('play');
@@ -384,6 +444,9 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
   const [scrubberFocused, setScrubberFocused] = useState(false);
   const scrubberFocusedRef = useRef(false);
   const [scrubberTag, setScrubberTag] = useState<number | undefined>(undefined);
+  const [backTag, setBackTag] = useState<number | undefined>(undefined);
+  const [playTag, setPlayTag] = useState<number | undefined>(undefined);
+  const [audioTag, setAudioTag] = useState<number | undefined>(undefined);
   const [scrubDelta, setScrubDelta] = useState<number>(0);
 
   // Akilli ve 350ms debounced sarma yonetimi (hizlanan adim + basili tutma destegi)
@@ -405,6 +468,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     aspect: React.createRef<any>(),
     sources: React.createRef<any>(),
     nextEp: React.createRef<any>(),
+    watchParty: React.createRef<any>(),
   }).current;
 
   const errorSwitchRef = useRef<any>(null);
@@ -545,14 +609,38 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
 
   useEffect(() => {
     showControlsTemporarily(4000);
+    const focusTimer = setTimeout(() => {
+      if (controlsVisibleRef.current) {
+        controlRefs.play?.current?.requestTVFocus?.();
+        controlRefs.play?.current?.focus?.();
+      }
+    }, 140);
+    if (initialWatchPartySession?.role === 'host') {
+      triggerHud(
+        `Oda: ${formatRoomCode(initialWatchPartySession.roomCode)} • Katılım bekleniyor`
+      );
+    }
     return () => {
+      clearTimeout(focusTimer);
       stopScrubRepeat();
       if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
       if (hudTimeoutRef.current) clearTimeout(hudTimeoutRef.current);
       if (seekDebounceTimeoutRef.current)
         clearTimeout(seekDebounceTimeoutRef.current);
     };
-  }, [showControlsTemporarily, stopScrubRepeat]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (wpSessionRef.current) {
+        leaveWatchPartyRoom(
+          wpSessionRef.current.roomCode,
+          wpSessionRef.current.role === 'host'
+        );
+      }
+    };
+  }, []);
 
   const handleControlFocusId = useCallback((id: ControlId) => {
     setPreferredFocusKey(id);
@@ -586,8 +674,122 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     [hudAnim]
   );
 
+  // Birlikte Izle odasi canli dinleyicisi ve Ortak Kontrol senkronu
+  useEffect(() => {
+    if (!wpSession) {
+      setWpRoomState(null);
+      wpReadySentRef.current = false;
+      return;
+    }
+
+    wpReadySentRef.current = wpSession.role === 'host';
+    if (hasLoadedRef.current && wpSession.role === 'guest') {
+      wpReadySentRef.current = true;
+      setMemberReady(wpSession.roomCode, true).catch(() => undefined);
+    }
+
+    const unsubscribe = subscribeToRoom(
+      wpSession.roomCode,
+      wpSession.role === 'host',
+      (snap) => {
+        setWpRoomState(snap);
+
+        // Oda sahibi: Misafir hazir oldugunda iki tarafi ayni saniyede 00:00'dan baslat
+        if (
+          wpSession.role === 'host' &&
+          snap.playback?.state === 'waiting' &&
+          snap.members.length >= 2 &&
+          snap.members.every((m) => m.ready)
+        ) {
+          sendPlaybackSync(wpSession.roomCode, wpSession.myName, {
+            state: 'playing',
+            position: 0,
+            action: 'ready_start',
+          }).catch(() => undefined);
+        }
+
+        const pb = snap.playback;
+        if (!pb) return;
+
+        const isNewEvent =
+          pb.updatedAt > lastProcessedSyncTsRef.current ||
+          (pb.updatedAt === lastProcessedSyncTsRef.current &&
+            pb.seq !== lastProcessedSeqRef.current);
+        if (!isNewEvent) return;
+
+        const isFromMe = pb.updatedByUid === wpSession.myUid;
+        if (isFromMe && pb.action !== 'ready_start') {
+          lastProcessedSyncTsRef.current = pb.updatedAt;
+          lastProcessedSeqRef.current = pb.seq;
+          return;
+        }
+
+        lastProcessedSyncTsRef.current = pb.updatedAt;
+        lastProcessedSeqRef.current = pb.seq;
+
+        if (pb.action === 'ready_start') {
+          pausedRef.current = false;
+          setPaused(false);
+          currentTimeRef.current = 0;
+          videoRef.current?.seek(0);
+          if (controlsVisibleRef.current) setCurrentTime(0);
+          triggerHud('Birlikte izleme başladı');
+          showControlsTemporarily(3000);
+          return;
+        }
+
+        if (pb.state === 'paused') {
+          pausedRef.current = true;
+          setPaused(true);
+          if (Math.abs(currentTimeRef.current - pb.position) > 1.5) {
+            currentTimeRef.current = pb.position;
+            videoRef.current?.seek(pb.position);
+          }
+          if (controlsVisibleRef.current) setCurrentTime(pb.position);
+          triggerHud(`${pb.updatedByName} duraklattı`);
+          showControlsTemporarily();
+          return;
+        }
+
+        if (pb.state === 'playing') {
+          const lagSec = Math.max(0, Math.min(3, (Date.now() - pb.updatedAt) / 1000));
+          const targetPos = pb.position + lagSec;
+          pausedRef.current = false;
+          setPaused(false);
+          if (
+            pb.action === 'seek' ||
+            Math.abs(currentTimeRef.current - targetPos) > 2.5
+          ) {
+            currentTimeRef.current = targetPos;
+            videoRef.current?.seek(targetPos);
+            if (controlsVisibleRef.current) setCurrentTime(targetPos);
+            triggerHud(`${pb.updatedByName}: ${formatTime(targetPos)}`);
+          } else {
+            triggerHud(`${pb.updatedByName} devam ettirdi`);
+          }
+          showControlsTemporarily(3000);
+        }
+      },
+      () => {
+        setWpSession(null);
+        setWpRoomState(null);
+        triggerHud('Oda sahibi odadan ayrıldı');
+        if (onWatchPartyExit) {
+          setTimeout(() => onWatchPartyExit(), 900);
+        }
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [onWatchPartyExit, showControlsTemporarily, triggerHud, wpSession]);
+
   const openDrawer = useCallback(
     (type: DrawerType) => {
+      drawerClosingRef.current = false;
+      scrubberFocusedRef.current = false;
+      setScrubberFocused(false);
       lastOpenedDrawerRef.current = type;
       if (type) {
         setPreferredFocusKey(type);
@@ -609,11 +811,14 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
   );
 
   const closeDrawer = useCallback(() => {
+    if (drawerClosingRef.current) return;
+    drawerClosingRef.current = true;
     Animated.timing(drawerAnim, {
       toValue: DRAWER_WIDTH,
-      duration: 160,
+      duration: 150,
       useNativeDriver: true,
     }).start(() => {
+      drawerClosingRef.current = false;
       const returnTarget: ControlId = lastOpenedDrawerRef.current || 'play';
       setDrawerType(null);
       setPreferredFocusKey(returnTarget);
@@ -624,9 +829,77 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         const refObj = controlRefs[returnTarget] || controlRefs.play;
         refObj?.current?.requestTVFocus?.();
         refObj?.current?.focus?.();
-      }, 50);
+      }, 60);
     });
   }, [controlRefs, drawerAnim, showControlsTemporarily]);
+
+  const handleCreateWatchPartyRoom = useCallback(
+    async (maxMembers: number) => {
+      if (!watchPartyMedia || wpBusy) return;
+      setWpBusy(true);
+      try {
+        const created = await createWatchPartyRoom(
+          watchPartyMedia,
+          getWatchPartyNickname(),
+          maxMembers
+        );
+        setWpSession(created);
+        triggerHud(`Oda açıldı: ${formatRoomCode(created.roomCode)}`);
+      } catch (err: any) {
+        logError('WatchParty', 'player_create_error', err);
+        triggerHud(err?.message || 'Oda kurulamadı');
+      } finally {
+        setWpBusy(false);
+      }
+    },
+    [triggerHud, watchPartyMedia, wpBusy]
+  );
+
+  const handleLeaveWatchParty = useCallback(async () => {
+    const active = wpSessionRef.current;
+    if (!active) return;
+    setWpSession(null);
+    setWpRoomState(null);
+    await leaveWatchPartyRoom(active.roomCode, active.role === 'host');
+    closeDrawer();
+    triggerHud('Odadan ayrılındı');
+    if (onWatchPartyExit && active.role === 'guest') {
+      onWatchPartyExit();
+    }
+  }, [closeDrawer, onWatchPartyExit, triggerHud]);
+
+  const handleToggleRoomLock = useCallback(async () => {
+    const active = wpSessionRef.current;
+    if (!active || active.role !== 'host') return;
+    const nextLocked = !(wpRoomState?.gate?.locked ?? active.locked);
+    await setRoomLocked(active.roomCode, nextLocked).catch(() => undefined);
+    triggerHud(nextLocked ? 'Oda kilitlendi' : 'Oda kilidi açıldı');
+  }, [triggerHud, wpRoomState?.gate?.locked]);
+
+  const handleApproveRequest = useCallback(
+    async (reqUid: string, reqName: string) => {
+      const active = wpSessionRef.current;
+      if (!active || active.role !== 'host') return;
+      await approveJoinRequest(
+        active.roomCode,
+        reqUid,
+        reqName,
+        wpRoomState?.gate?.maxMembers || active.maxMembers,
+        wpRoomState?.members.length || 1
+      ).catch(() => undefined);
+      triggerHud(`${reqName} odaya kabul edildi`);
+    },
+    [triggerHud, wpRoomState?.gate?.maxMembers, wpRoomState?.members.length]
+  );
+
+  const handleRejectRequest = useCallback(
+    async (reqUid: string) => {
+      const active = wpSessionRef.current;
+      if (!active || active.role !== 'host') return;
+      await rejectJoinRequest(active.roomCode, reqUid).catch(() => undefined);
+    },
+    []
+  );
 
   const togglePlayPause = useCallback(() => {
     setPaused((prev) => {
@@ -639,6 +912,17 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         showControlsTemporarily();
       } else {
         showControlsTemporarily(3000);
+      }
+      if (wpSessionRef.current) {
+        sendPlaybackSync(
+          wpSessionRef.current.roomCode,
+          wpSessionRef.current.myName,
+          {
+            state: next ? 'paused' : 'playing',
+            position: currentTimeRef.current,
+            action: next ? 'pause' : 'play',
+          }
+        ).catch(() => undefined);
       }
       return next;
     });
@@ -733,6 +1017,17 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         setScrubDelta(0);
         if (finalTarget !== null) {
           videoRef.current?.seek(finalTarget);
+          if (wpSessionRef.current) {
+            sendPlaybackSync(
+              wpSessionRef.current.roomCode,
+              wpSessionRef.current.myName,
+              {
+                state: pausedRef.current ? 'paused' : 'playing',
+                position: finalTarget,
+                action: 'seek',
+              }
+            ).catch(() => undefined);
+          }
         }
       }, 350);
     },
@@ -745,6 +1040,27 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
       setScrubberTag(tag);
     }
   }, [controlRefs, scrubberTag]);
+
+  const handleBackLayout = useCallback(() => {
+    const tag = findNodeHandle(controlRefs.back.current);
+    if (tag && tag !== backTag) {
+      setBackTag(tag);
+    }
+  }, [backTag, controlRefs]);
+
+  const handlePlayLayout = useCallback(() => {
+    const tag = findNodeHandle(controlRefs.play.current);
+    if (tag && tag !== playTag) {
+      setPlayTag(tag);
+    }
+  }, [controlRefs, playTag]);
+
+  const handleAudioLayout = useCallback(() => {
+    const tag = findNodeHandle(controlRefs.audio.current);
+    if (tag && tag !== audioTag) {
+      setAudioTag(tag);
+    }
+  }, [audioTag, controlRefs]);
 
   const handleScrubberFocus = useCallback(() => {
     scrubberFocusedRef.current = true;
@@ -774,6 +1090,17 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
       accumulatedSeekDeltaRef.current = 0;
       setScrubDelta(0);
       videoRef.current?.seek(finalTarget);
+      if (wpSessionRef.current) {
+        sendPlaybackSync(
+          wpSessionRef.current.roomCode,
+          wpSessionRef.current.myName,
+          {
+            state: pausedRef.current ? 'paused' : 'playing',
+            position: finalTarget,
+            action: 'seek',
+          }
+        ).catch(() => undefined);
+      }
       showControlsTemporarily(4000);
       return;
     }
@@ -844,7 +1171,15 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
           return;
         }
         if (eventType === 'up' || eventType === 'down') {
+          setPreferredFocusKey('play');
+          setFocusEpoch((e) => e + 1);
           showControlsTemporarily(4000);
+          setTimeout(() => {
+            if (controlsVisibleRef.current && !drawerType) {
+              controlRefs.play?.current?.requestTVFocus?.();
+              controlRefs.play?.current?.focus?.();
+            }
+          }, 80);
           return;
         }
       } else {
@@ -865,6 +1200,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     },
     [
       closeDrawer,
+      controlRefs,
       drawerType,
       errorMsg,
       getAcceleratedStep,
@@ -879,11 +1215,17 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
 
   const handleLoad = useCallback(
     (data: any) => {
+      hasLoadedRef.current = true;
       const loadedDuration = data.duration || 0;
       durationRef.current = loadedDuration;
       setDuration(loadedDuration);
       bufferingRef.current = false;
       setBuffering(false);
+
+      if (wpSessionRef.current && !wpReadySentRef.current) {
+        wpReadySentRef.current = true;
+        setMemberReady(wpSessionRef.current.roomCode, true).catch(() => undefined);
+      }
 
       if (
         data?.naturalSize &&
@@ -1274,9 +1616,27 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     () => openDrawer('sources'),
     [openDrawer]
   );
+  const handleOpenWatchParty = useCallback(
+    () => openDrawer('watchParty'),
+    [openDrawer]
+  );
+
+  const isDrawerOpen = Boolean(drawerType);
+  const pendingJoinRequest =
+    wpSession?.role === 'host'
+      ? wpRoomState?.pendingRequests?.[0] || null
+      : null;
+  const wpMemberCount = wpRoomState?.members?.length || (wpSession ? 1 : 0);
+  const wpIsLocked = Boolean(wpRoomState?.gate?.locked ?? wpSession?.locked);
 
   return (
-    <View style={styles.container}>
+    <TVFocusGuideView
+      trapFocusUp={true}
+      trapFocusDown={true}
+      trapFocusLeft={true}
+      trapFocusRight={true}
+      style={styles.container}
+    >
       {/* 16:9 Video Motoru Konteyniri */}
       <View style={styles.videoWrapper} pointerEvents="none">
         <Video
@@ -1326,10 +1686,14 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         </View>
       ) : null}
 
-      {/* Arka plan odak yakalayici */}
+      {/* Arka plan odak yakalayici (yalnizca kontroller ve katmanlar gizliyken aktif) */}
       <Pressable
-        focusable={!drawerType && !errorMsg}
-        hasTVPreferredFocus={!controlsVisible && !drawerType && !errorMsg}
+        focusable={
+          !controlsVisible && !drawerType && !errorMsg && !pendingJoinRequest
+        }
+        hasTVPreferredFocus={
+          !controlsVisible && !drawerType && !errorMsg && !pendingJoinRequest
+        }
         android_disableSound={true}
         onPress={togglePlayPause}
         style={styles.backgroundFocusCatcher}
@@ -1353,6 +1717,64 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         >
           <Text style={styles.hudText}>{hudMessage}</Text>
         </Animated.View>
+      )}
+
+      {/* Oda Sahibi Bekleme Odasi Katilim Onay Karti */}
+      {pendingJoinRequest && !errorMsg && (
+        <View style={styles.wpApprovalCard}>
+          <Text style={styles.wpApprovalLabel}>KATILMA İSTEĞİ</Text>
+          <Text style={styles.wpApprovalTitle} numberOfLines={1}>
+            {pendingJoinRequest.name} odaya katılmak istiyor
+          </Text>
+          <View style={styles.wpApprovalButtons}>
+            <Pressable
+              focusable={!isDrawerOpen}
+              hasTVPreferredFocus={!isDrawerOpen}
+              android_disableSound={true}
+              onPress={() =>
+                handleApproveRequest(
+                  pendingJoinRequest.uid,
+                  pendingJoinRequest.name
+                )
+              }
+              style={({ focused }) => [
+                styles.wpApproveBtn,
+                focused && styles.wpApproveBtnFocused,
+              ]}
+            >
+              {({ focused }) => (
+                <Text
+                  style={[
+                    styles.wpApproveBtnText,
+                    focused && styles.wpActionTextDark,
+                  ]}
+                >
+                  Kabul Et
+                </Text>
+              )}
+            </Pressable>
+            <Pressable
+              focusable={!isDrawerOpen}
+              android_disableSound={true}
+              onPress={() => handleRejectRequest(pendingJoinRequest.uid)}
+              style={({ focused }) => [
+                styles.wpRejectBtn,
+                focused && styles.wpRejectBtnFocused,
+              ]}
+            >
+              {({ focused }) => (
+                <Text
+                  style={[
+                    styles.wpRejectBtnText,
+                    focused && styles.wpActionTextDark,
+                  ]}
+                >
+                  Reddet
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
       )}
 
       {/* Oynatma Hatasi Katmani */}
@@ -1409,8 +1831,10 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
               <View style={styles.topHeaderLeft}>
                 <Pressable
                   ref={controlRefs.back}
-                  focusable={true}
+                  focusable={!isDrawerOpen}
                   android_disableSound={true}
+                  nextFocusDown={scrubberTag}
+                  onLayout={handleBackLayout}
                   onPress={onClose}
                   style={({ focused }) => [
                     styles.backButton,
@@ -1448,6 +1872,14 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
               </View>
 
               <View style={styles.topBadgesRight}>
+                {wpSession ? (
+                  <View style={styles.wpRoomBadge}>
+                    <View style={styles.wpRoomDot} />
+                    <Text style={styles.wpRoomBadgeText}>
+                      {formatRoomCode(wpSession.roomCode)} • {wpMemberCount} Kişi
+                    </Text>
+                  </View>
+                ) : null}
                 <View style={styles.sourceBadge}>
                   <View style={styles.sourceDot} />
                   <Text style={styles.sourceBadgeText} numberOfLines={1}>
@@ -1473,11 +1905,15 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                   <Pressable
                     key={`scrubber-${focusEpoch}`}
                     ref={controlRefs.scrubber}
-                    focusable={true}
-                    hasTVPreferredFocus={preferredFocusKey === 'scrubber'}
+                    focusable={!isDrawerOpen}
+                    hasTVPreferredFocus={
+                      !isDrawerOpen && preferredFocusKey === 'scrubber'
+                    }
                     android_disableSound={true}
                     nextFocusLeft={scrubberTag}
                     nextFocusRight={scrubberTag}
+                    nextFocusUp={backTag}
+                    nextFocusDown={playTag}
                     onLayout={handleScrubberLayout}
                     onFocus={handleScrubberFocus}
                     onBlur={handleScrubberBlur}
@@ -1546,7 +1982,12 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
               </View>
 
               {/* Tek Satir (flexWrap: 'nowrap') Monokrom Kontrol Butonlari */}
-              <View style={styles.buttonsRow}>
+              <TVFocusGuideView
+                trapFocusLeft={true}
+                trapFocusRight={true}
+                trapFocusDown={true}
+                style={styles.buttonsRow}
+              >
                 <View style={styles.primaryControlsGroup}>
                   <TVControlButton
                     key={`btn-play-${focusEpoch}`}
@@ -1555,7 +1996,11 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                     title={paused ? 'Oynat' : 'Duraklat'}
                     icon={paused ? 'play' : 'pause'}
                     featured={true}
+                    disabled={isDrawerOpen}
                     hasPreferredFocus={preferredFocusKey === 'play'}
+                    nextFocusUp={scrubberTag}
+                    nextFocusRight={audioTag}
+                    onLayout={handlePlayLayout}
                     onFocusId={handleControlFocusId}
                     onPress={togglePlayPause}
                   />
@@ -1569,7 +2014,11 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                     title="Ses"
                     icon="audio"
                     active={availableAudio.length > 1}
+                    disabled={isDrawerOpen}
                     hasPreferredFocus={preferredFocusKey === 'audio'}
+                    nextFocusUp={scrubberTag}
+                    nextFocusLeft={playTag}
+                    onLayout={handleAudioLayout}
                     onFocusId={handleControlFocusId}
                     onPress={handleOpenAudio}
                   />
@@ -1580,7 +2029,9 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                     title="Altyazı"
                     icon="subtitle"
                     active={Boolean(selectedSubItem)}
+                    disabled={isDrawerOpen}
                     hasPreferredFocus={preferredFocusKey === 'subtitle'}
+                    nextFocusUp={scrubberTag}
                     onFocusId={handleControlFocusId}
                     onPress={handleOpenSubtitle}
                   />
@@ -1590,7 +2041,9 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                     buttonRef={controlRefs.aspect}
                     title="Ekran"
                     icon="aspect"
+                    disabled={isDrawerOpen}
                     hasPreferredFocus={preferredFocusKey === 'aspect'}
+                    nextFocusUp={scrubberTag}
                     onFocusId={handleControlFocusId}
                     onPress={handleOpenAspect}
                   />
@@ -1601,7 +2054,9 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                       buttonRef={controlRefs.sources}
                       title={`Kaynak (${currentSourceIndex + 1}/${sources.length})`}
                       icon="sources"
+                      disabled={isDrawerOpen}
                       hasPreferredFocus={preferredFocusKey === 'sources'}
+                      nextFocusUp={scrubberTag}
                       onFocusId={handleControlFocusId}
                       onPress={handleOpenSources}
                     />
@@ -1613,13 +2068,34 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                       buttonRef={controlRefs.nextEp}
                       title="Sonraki"
                       icon="nextEpisode"
+                      disabled={isDrawerOpen}
                       hasPreferredFocus={preferredFocusKey === 'nextEp'}
+                      nextFocusUp={scrubberTag}
                       onFocusId={handleControlFocusId}
                       onPress={onNextEpisode}
                     />
                   )}
+                  {(watchPartyMedia || wpSession) && (
+                    <TVControlButton
+                      key={`btn-wp-${focusEpoch}`}
+                      id="watchParty"
+                      buttonRef={controlRefs.watchParty}
+                      title={
+                        wpSession
+                          ? formatRoomCode(wpSession.roomCode)
+                          : 'Birlikte İzle'
+                      }
+                      icon="watchParty"
+                      active={Boolean(wpSession)}
+                      disabled={isDrawerOpen}
+                      hasPreferredFocus={preferredFocusKey === 'watchParty'}
+                      nextFocusUp={scrubberTag}
+                      onFocusId={handleControlFocusId}
+                      onPress={handleOpenWatchParty}
+                    />
+                  )}
                 </View>
-              </View>
+              </TVFocusGuideView>
             </View>
           </View>
         </Animated.View>
@@ -1627,7 +2103,14 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
 
       {/* Netflix Tarzi Sag Yan Cekmece (#111218) */}
       {drawerType && (
-        <View style={styles.drawerBackdrop} pointerEvents="box-none">
+        <TVFocusGuideView
+          trapFocusLeft={true}
+          trapFocusRight={true}
+          trapFocusUp={true}
+          trapFocusDown={true}
+          style={styles.drawerBackdrop}
+          pointerEvents="box-none"
+        >
           <Animated.View
             style={[
               styles.sideDrawer,
@@ -1644,6 +2127,8 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                       ? 'subtitle'
                       : drawerType === 'aspect'
                       ? 'aspect'
+                      : drawerType === 'watchParty'
+                      ? 'watchParty'
                       : 'sources'
                   }
                   color="#E50914"
@@ -1654,6 +2139,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                   {drawerType === 'subtitle' && 'Altyazı Seçenekleri'}
                   {drawerType === 'aspect' && 'Görüntü Oranı'}
                   {drawerType === 'sources' && 'Video Kaynakları'}
+                  {drawerType === 'watchParty' && 'Birlikte İzle'}
                 </Text>
               </View>
               <Text style={styles.drawerSubtitle} numberOfLines={1}>
@@ -1773,6 +2259,102 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                   ))}
                 </>
               )}
+
+              {drawerType === 'watchParty' && (
+                <>
+                  {!wpSession ? (
+                    <>
+                      <View style={styles.wpDrawerInfoCard}>
+                        <Text style={styles.wpDrawerInfoTitle}>
+                          Oda Kur & Arkadaşını Davet Et
+                        </Text>
+                        <Text style={styles.wpDrawerInfoDesc}>
+                          Oluşan 6 haneli kodu paylaşın. Karşı taraf kodu
+                          girdiğinde siz Kabul Et demeden odaya giremez.
+                        </Text>
+                      </View>
+                      <DrawerItem
+                        title={
+                          wpBusy
+                            ? 'Oda oluşturuluyor...'
+                            : 'Özel Oda Kur (2 Kişi)'
+                        }
+                        subtitle="İki kişilik senkron izleme (Varsayılan)"
+                        hasPreferredFocus={true}
+                        onPress={() => handleCreateWatchPartyRoom(2)}
+                      />
+                      <DrawerItem
+                        title="Grup Odası Kur (5 Kişi)"
+                        subtitle="Arkadaş grubuyla ortak izleme"
+                        onPress={() => handleCreateWatchPartyRoom(5)}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <View style={styles.wpDrawerCodeBox}>
+                        <Text style={styles.wpDrawerCodeLabel}>
+                          ODA KODU ({wpSession.role === 'host' ? 'Kurucu' : 'Misafir'})
+                        </Text>
+                        <Text style={styles.wpDrawerCodeValue}>
+                          {formatRoomCode(wpSession.roomCode)}
+                        </Text>
+                        <Text style={styles.wpDrawerCodeMeta}>
+                          {wpMemberCount}/{wpRoomState?.gate?.maxMembers || wpSession.maxMembers} Katılımcı
+                          {wpIsLocked ? '  •  Kilitli' : '  •  Katılıma Açık'}
+                        </Text>
+                      </View>
+
+                      {wpRoomState?.members?.length ? (
+                        <View style={styles.wpMembersBox}>
+                          <Text style={styles.wpMembersTitle}>KATILIMCILAR</Text>
+                          {wpRoomState.members.map((m) => (
+                            <View key={m.uid} style={styles.wpMemberRow}>
+                              <View
+                                style={[
+                                  styles.wpMemberDot,
+                                  m.ready && styles.wpMemberDotReady,
+                                ]}
+                              />
+                              <Text style={styles.wpMemberName} numberOfLines={1}>
+                                {m.name}
+                                {m.role === 'host' ? ' (Kurucu)' : ''}
+                              </Text>
+                              <Text style={styles.wpMemberStatus}>
+                                {m.ready ? 'Hazır' : 'Yükleniyor'}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
+
+                      {wpSession.role === 'host' ? (
+                        <DrawerItem
+                          title={wpIsLocked ? 'Oda Kilidini Aç' : 'Odayı Kilitle'}
+                          subtitle={
+                            wpIsLocked
+                              ? 'Yeni katılma isteklerine tekrar izin ver'
+                              : 'Dışarıdan katılma isteklerini kapat'
+                          }
+                          active={wpIsLocked}
+                          hasPreferredFocus={true}
+                          onPress={handleToggleRoomLock}
+                        />
+                      ) : null}
+
+                      <DrawerItem
+                        title={
+                          wpSession.role === 'host'
+                            ? 'Odayı Kapat ve Ayrıl'
+                            : 'Odadan Ayrıl'
+                        }
+                        subtitle="Senkron izlemeyi sonlandır"
+                        hasPreferredFocus={wpSession.role !== 'host'}
+                        onPress={handleLeaveWatchParty}
+                      />
+                    </>
+                  )}
+                </>
+              )}
             </ScrollView>
 
             <View style={styles.drawerFooter}>
@@ -1781,9 +2363,9 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
               </Text>
             </View>
           </Animated.View>
-        </View>
+        </TVFocusGuideView>
       )}
-    </View>
+    </TVFocusGuideView>
   );
 };
 
@@ -1965,6 +2547,7 @@ const styles = StyleSheet.create({
   topBadgesRight: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
   },
   sourceBadge: {
     flexDirection: 'row',
@@ -2388,5 +2971,170 @@ const styles = StyleSheet.create({
   },
   errorButtonTextFocusedDark: {
     color: '#0B0C10',
+  },
+  /* BIRLIKTE IZLE (WATCH PARTY) STILLERI */
+  wpRoomBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(229, 9, 20, 0.24)',
+    paddingHorizontal: 12,
+    height: 30,
+    borderRadius: 15,
+  },
+  wpRoomDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#E50914',
+  },
+  wpRoomBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  wpApprovalCard: {
+    position: 'absolute',
+    top: 76,
+    right: 44,
+    width: 310,
+    backgroundColor: 'rgba(17, 18, 24, 0.96)',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    padding: 16,
+    zIndex: 60,
+  },
+  wpApprovalLabel: {
+    color: '#E50914',
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 1,
+    marginBottom: 4,
+  },
+  wpApprovalTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+    marginBottom: 14,
+  },
+  wpApprovalButtons: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  wpApproveBtn: {
+    flex: 1,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#E50914',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  wpApproveBtnFocused: {
+    backgroundColor: '#FFFFFF',
+  },
+  wpApproveBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  wpRejectBtn: {
+    flex: 1,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  wpRejectBtnFocused: {
+    backgroundColor: '#FFFFFF',
+  },
+  wpRejectBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  wpActionTextDark: {
+    color: '#0B0C10',
+  },
+  wpDrawerInfoCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderRadius: 10,
+    padding: 14,
+    marginBottom: 4,
+  },
+  wpDrawerInfoTitle: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '800',
+    marginBottom: 4,
+  },
+  wpDrawerInfoDesc: {
+    color: '#9BA0AE',
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  wpDrawerCodeBox: {
+    backgroundColor: 'rgba(229, 9, 20, 0.14)',
+    borderRadius: 10,
+    padding: 16,
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  wpDrawerCodeLabel: {
+    color: '#FF9A9A',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  wpDrawerCodeValue: {
+    color: '#FFFFFF',
+    fontSize: 28,
+    fontWeight: '900',
+    letterSpacing: 4,
+    marginVertical: 6,
+  },
+  wpDrawerCodeMeta: {
+    color: '#D1D5DB',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  wpMembersBox: {
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderRadius: 10,
+    padding: 12,
+    gap: 8,
+  },
+  wpMembersTitle: {
+    color: '#8E929F',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.9,
+  },
+  wpMemberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  wpMemberDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#F59E0B',
+  },
+  wpMemberDotReady: {
+    backgroundColor: '#22C55E',
+  },
+  wpMemberName: {
+    flex: 1,
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  wpMemberStatus: {
+    color: '#9BA0AE',
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

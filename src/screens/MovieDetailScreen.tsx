@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -16,9 +16,16 @@ import { ProviderRegistry } from '../providers/ProviderRegistry';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
 import { StreamResolverBridge } from '../components/StreamResolverBridge';
+import { TVPlayerIcon } from '../components/TVPlayerIcons';
 import { TVVideoPlayer } from '../components/TVVideoPlayer';
 import { ExtractedStream, extractDirectStream } from '../services/streamExtractor';
 import { logError, logEvent } from '../services/appLogger';
+import {
+  ActiveWatchPartySession,
+  createWatchPartyRoom,
+  getWatchPartyNickname,
+  WatchPartyMediaPayload,
+} from '../services/watchPartyService';
 
 const getImageHeaders = () => ({
   'Referer': `${ProviderRegistry.getActiveProvider().baseUrl}/`,
@@ -116,6 +123,9 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
   // Aktif Native Video Akışı
   const [activeStream, setActiveStream] = useState<ExtractedStream | null>(null);
   const [currentSourceIndex, setCurrentSourceIndex] = useState<number>(0);
+  const [pendingWatchPartySession, setPendingWatchPartySession] =
+    useState<ActiveWatchPartySession | null>(null);
+  const [creatingWatchParty, setCreatingWatchParty] = useState<boolean>(false);
 
   // Çözümlenen video akışlarını önbellekte tut (Kaynak 1 ve Kaynak 2 arasında 0ms gecikmesiz anında geçiş sağlar)
   const streamCacheRef = useRef<Record<number, ExtractedStream>>({});
@@ -248,6 +258,40 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
   );
 
   const sources = detail?.sources || [];
+  const watchPartyMedia = useMemo<WatchPartyMediaPayload>(
+    () => ({
+      providerId: provider.id,
+      mediaType: 'movie',
+      title: detail?.title || movie.title,
+      detailUrl: movie.detailUrl,
+      posterUrl: posterUri,
+      sourceIndex: currentSourceIndex,
+    }),
+    [currentSourceIndex, detail?.title, movie.detailUrl, movie.title, posterUri, provider.id]
+  );
+
+  const handleStartWatchParty = useCallback(async () => {
+    if (sources.length === 0 || creatingWatchParty) return;
+    setCreatingWatchParty(true);
+    setResolvingError(null);
+    try {
+      const created = await createWatchPartyRoom(
+        watchPartyMedia,
+        getWatchPartyNickname(),
+        5
+      );
+      setPendingWatchPartySession(created);
+      await handleSelectSource(sources[0], 0);
+    } catch (err: any) {
+      logError('MovieDetail', 'watch_party_create_error', err, {
+        url: movie.detailUrl,
+      });
+      setResolvingError(err?.message || 'Birlikte İzle odası kurulamadı.');
+    } finally {
+      setCreatingWatchParty(false);
+    }
+  }, [creatingWatchParty, handleSelectSource, movie.detailUrl, sources, watchPartyMedia]);
+
   const overviewText =
     detail?.description ||
     movie.overview ||
@@ -258,30 +302,32 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
   return (
     <View style={styles.container}>
       {/* 1080p Arka Plan Kapak Görseli */}
-      <ImageBackground
-        source={
-          backdropUri
-            ? { uri: backdropUri, headers: getImageHeaders() }
-            : undefined
-        }
-        style={styles.backgroundImage}
-        resizeMode="cover"
-        onError={() => {
-          if (backdropUri.endsWith('.webp')) {
-            setBackdropUri(backdropUri.replace(/\.webp$/, '.jpg'));
+      {!activeStream && (
+        <ImageBackground
+          source={
+            backdropUri
+              ? { uri: backdropUri, headers: getImageHeaders() }
+              : undefined
           }
-        }}
-      >
-        <View style={styles.gradientOverlay}>
-          <ScrollView
-            style={styles.scrollArea}
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}
-            pointerEvents={isPlayerBusy ? 'none' : 'auto'}
-            importantForAccessibility={
-              isPlayerBusy ? 'no-hide-descendants' : 'auto'
+          style={styles.backgroundImage}
+          resizeMode="cover"
+          onError={() => {
+            if (backdropUri.endsWith('.webp')) {
+              setBackdropUri(backdropUri.replace(/\.webp$/, '.jpg'));
             }
-          >
+          }}
+        >
+          <View style={styles.gradientOverlay}>
+            <ScrollView
+              style={styles.scrollArea}
+              contentContainerStyle={styles.scrollContent}
+              showsVerticalScrollIndicator={false}
+              scrollEnabled={!isPlayerBusy}
+              pointerEvents={isPlayerBusy ? 'none' : 'auto'}
+              importantForAccessibility={
+                isPlayerBusy ? 'no-hide-descendants' : 'auto'
+              }
+            >
             {/* Üst Başlık & Geri Bildirimi */}
             <View style={styles.topNavRow}>
               <Pressable
@@ -393,6 +439,36 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
                         disabled={isPlayerBusy}
                         onPress={handleSelectSource}
                       />
+                      <Pressable
+                        focusable={!isPlayerBusy}
+                        android_disableSound={true}
+                        onPress={handleStartWatchParty}
+                        style={({ focused }) => [
+                          styles.wpButton,
+                          focused && styles.wpButtonFocused,
+                        ]}
+                      >
+                        {({ focused }) => (
+                          <>
+                            <TVPlayerIcon
+                              name="watchParty"
+                              color={focused ? '#0B0C10' : '#FFFFFF'}
+                              size={17}
+                            />
+                            <Text
+                              style={[
+                                styles.wpButtonText,
+                                focused && styles.wpButtonTextFocused,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {creatingWatchParty
+                                ? 'Oda Kuruluyor...'
+                                : 'Birlikte İzle'}
+                            </Text>
+                          </>
+                        )}
+                      </Pressable>
                     </View>
                   ) : (
                     <View style={styles.emptyPlayerBox}>
@@ -406,7 +482,8 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
             </View>
           </ScrollView>
         </View>
-      </ImageBackground>
+        </ImageBackground>
+      )}
 
       {/* Kaynak Çözümleniyor Katmanı (Arka planda sessizce m3u8 ayıklar) */}
       {resolvingSource && (
@@ -473,7 +550,13 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
           stream={activeStream}
           sources={sources}
           currentSourceIndex={currentSourceIndex}
-          onClose={() => setActiveStream(null)}
+          watchPartyMedia={watchPartyMedia}
+          initialWatchPartySession={pendingWatchPartySession}
+          onWatchPartyExit={() => setPendingWatchPartySession(null)}
+          onClose={() => {
+            setActiveStream(null);
+            setPendingWatchPartySession(null);
+          }}
           onSwitchSource={(newSource, newIndex) => {
             setActiveStream(null);
             handleSelectSource(newSource, newIndex);
@@ -758,5 +841,26 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '800',
+  },
+  wpButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    paddingHorizontal: 22,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  wpButtonFocused: {
+    backgroundColor: '#FFFFFF',
+  },
+  wpButtonText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  wpButtonTextFocused: {
+    color: '#0B0C10',
   },
 });

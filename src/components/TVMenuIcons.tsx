@@ -8,6 +8,7 @@ export type MenuIconName =
   | 'movies'
   | 'categories'
   | 'series'
+  | 'watchParty'
   | 'refresh';
 
 interface TVMenuIconProps {
@@ -74,6 +75,22 @@ const TVMenuIconComponent: React.FC<TVMenuIconProps> = ({ name, color }) => {
         <View style={styles.box}>
           <View style={[styles.tvScreen, { borderColor: color }]} />
           <View style={[styles.tvStand, { backgroundColor: color }]} />
+        </View>
+      );
+
+    case 'watchParty':
+      return (
+        <View style={styles.box}>
+          <View style={styles.wpWrap}>
+            <View style={styles.wpPersonLeft}>
+              <View style={[styles.wpHeadMain, { borderColor: color }]} />
+              <View style={[styles.wpShouldersMain, { borderColor: color }]} />
+            </View>
+            <View style={styles.wpPersonRight}>
+              <View style={[styles.wpHeadSide, { borderColor: color }]} />
+              <View style={[styles.wpShouldersSide, { borderColor: color }]} />
+            </View>
+          </View>
         </View>
       );
 
@@ -240,5 +257,52 @@ const styles = StyleSheet.create({
     height: 4.5,
     borderRadius: 1,
     transform: [{ rotate: '10deg' }],
+  },
+  // Watch Party (two minimalist silhouettes)
+  wpWrap: {
+    width: 18,
+    height: 15,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  wpPersonLeft: {
+    alignItems: 'center',
+    zIndex: 2,
+  },
+  wpPersonRight: {
+    alignItems: 'center',
+    marginLeft: -3,
+    marginBottom: 1,
+  },
+  wpHeadMain: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.5,
+    borderWidth: 1.7,
+    marginBottom: 1.5,
+  },
+  wpShouldersMain: {
+    width: 11,
+    height: 5.5,
+    borderTopLeftRadius: 5.5,
+    borderTopRightRadius: 5.5,
+    borderTopWidth: 1.7,
+    borderLeftWidth: 1.7,
+    borderRightWidth: 1.7,
+  },
+  wpHeadSide: {
+    width: 5.2,
+    height: 5.2,
+    borderRadius: 2.6,
+    borderWidth: 1.5,
+    marginBottom: 1.2,
+  },
+  wpShouldersSide: {
+    width: 8,
+    height: 4.5,
+    borderTopRightRadius: 4,
+    borderTopWidth: 1.5,
+    borderRightWidth: 1.5,
   },
 });

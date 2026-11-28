@@ -10,6 +10,7 @@ import { SearchScreen } from '../screens/SearchScreen';
 import { SeriesDetailScreen } from '../screens/SeriesDetailScreen';
 import { SeriesScreen } from '../screens/SeriesScreen';
 import { SourceSelectionScreen } from '../screens/SourceSelectionScreen';
+import { WatchPartyScreen } from '../screens/WatchPartyScreen';
 import { logEvent } from '../services/appLogger';
 import { cacheKeys, contentCache } from '../services/contentCache';
 import { Colors } from '../theme/colors';
@@ -57,7 +58,13 @@ export const TVMainContainer: React.FC = () => {
   }, []);
 
   const handleRefreshActiveSection = useCallback(() => {
-    if (!selectedSourceId || activeSection === 'sources') return;
+    if (
+      !selectedSourceId ||
+      activeSection === 'sources' ||
+      activeSection === 'watchParty'
+    ) {
+      return;
+    }
     logEvent('Cache', 'manual_refresh', {
       provider: selectedSourceId,
       section: activeSection,
@@ -230,6 +237,12 @@ export const TVMainContainer: React.FC = () => {
             key={`${selectedSourceId}-${refreshCounters.search}`}
             sidebarFocusTag={sidebarFocusTag}
             onSelectMovie={handleSelectMovie}
+          />
+        )}
+        {activeSection === 'watchParty' && (
+          <WatchPartyScreen
+            key={`${selectedSourceId}-watch-party`}
+            sidebarFocusTag={sidebarFocusTag}
           />
         )}
       </TVFocusGuideView>

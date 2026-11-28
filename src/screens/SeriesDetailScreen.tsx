@@ -24,6 +24,7 @@ import { TVPlayerIcon } from '../components/TVPlayerIcons';
 import { TVVideoPlayer } from '../components/TVVideoPlayer';
 import { logError, logEvent } from '../services/appLogger';
 import { ExtractedStream, extractDirectStream } from '../services/streamExtractor';
+import { WatchPartyMediaPayload } from '../services/watchPartyService';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
 
@@ -663,18 +664,19 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
 
   return (
     <View style={styles.container}>
-      <ImageBackground
-        source={
-          backdropUri ? { uri: backdropUri, headers: imageHeaders } : undefined
-        }
-        style={styles.backgroundImage}
-        resizeMode="cover"
-        onError={() => {
-          if (backdropUri.endsWith('.webp')) {
-            setBackdropUri(backdropUri.replace(/\.webp$/, '.jpg'));
+      {!(activeStream && activeEpisode) && (
+        <ImageBackground
+          source={
+            backdropUri ? { uri: backdropUri, headers: imageHeaders } : undefined
           }
-        }}
-      >
+          style={styles.backgroundImage}
+          resizeMode="cover"
+          onError={() => {
+            if (backdropUri.endsWith('.webp')) {
+              setBackdropUri(backdropUri.replace(/\.webp$/, '.jpg'));
+            }
+          }}
+        >
         <View style={styles.scrimOverlay}>
           <View
             style={styles.pageContent}
@@ -800,7 +802,8 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
                       <FlatList
                         ref={seasonListRef}
                         data={seasonsList}
-                        extraData={activeSeasonNumber}
+                        extraData={`${activeSeasonNumber}-${isPlayerBusy}`}
+                        scrollEnabled={!isPlayerBusy}
                         renderItem={renderSeasonItem}
                         keyExtractor={seasonKeyExtractor}
                         showsVerticalScrollIndicator={false}
@@ -829,7 +832,8 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
                         <FlatList
                           ref={episodesListRef}
                           data={episodes}
-                          extraData={activeSeasonNumber}
+                          extraData={`${activeSeasonNumber}-${isPlayerBusy}`}
+                          scrollEnabled={!isPlayerBusy}
                           renderItem={renderEpisodeItem}
                           keyExtractor={episodeKeyExtractor}
                           showsVerticalScrollIndicator={false}
@@ -863,6 +867,8 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
                       <FlatList
                         ref={episodesListRef}
                         data={episodes}
+                        extraData={`${activeSeasonNumber}-${isPlayerBusy}`}
+                        scrollEnabled={!isPlayerBusy}
                         renderItem={renderEpisodeItem}
                         keyExtractor={episodeKeyExtractor}
                         showsVerticalScrollIndicator={false}
@@ -885,7 +891,8 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
             </View>
           </View>
         </View>
-      </ImageBackground>
+        </ImageBackground>
+      )}
 
       {/* Bolum Akisi Cozumleniyor Katmani */}
       {resolvingEpisode && (
@@ -966,6 +973,16 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
           stream={activeStream}
           sources={episodeSources}
           currentSourceIndex={currentSourceIndex}
+          watchPartyMedia={{
+            providerId: provider.id,
+            mediaType: 'series',
+            title: detail?.title || series.title,
+            episodeTitle: activeEpisode.title,
+            detailUrl: series.detailUrl,
+            episodeUrl: activeEpisode.detailUrl,
+            posterUrl: posterUri,
+            sourceIndex: currentSourceIndex,
+          }}
           hasNextEpisode={!!nextEpisode}
           onNextEpisode={() => {
             if (nextEpisode) {

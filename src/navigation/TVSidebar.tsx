@@ -23,7 +23,8 @@ export type SectionId =
   | 'home'
   | 'movies'
   | 'categories'
-  | 'series';
+  | 'series'
+  | 'watchParty';
 
 export interface TVMenuItem {
   id: SectionId;
@@ -42,6 +43,7 @@ export const MENU_ITEMS: TVMenuItem[] = [
   { id: 'movies', label: 'Filmler', icon: 'movies' },
   { id: 'categories', label: 'Kategoriler', icon: 'categories' },
   { id: 'series', label: 'Diziler', icon: 'series' },
+  { id: 'watchParty', label: 'Birlikte İzle', icon: 'watchParty' },
 ];
 
 interface TVSidebarProps {

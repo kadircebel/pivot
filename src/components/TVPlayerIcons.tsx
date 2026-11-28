@@ -12,6 +12,7 @@ export type PlayerIconName =
   | 'aspect'
   | 'sources'
   | 'nextEpisode'
+  | 'watchParty'
   | 'check'
   | 'retry';
 
@@ -141,6 +142,22 @@ const TVPlayerIconComponent: React.FC<TVPlayerIconProps> = ({
       return (
         <View style={wrapStyle}>
           <View style={[styles.checkMark, { borderColor: color }]} />
+        </View>
+      );
+
+    case 'watchParty':
+      return (
+        <View style={wrapStyle}>
+          <View style={styles.wpWrap}>
+            <View style={styles.wpPersonLeft}>
+              <View style={[styles.wpHeadMain, { borderColor: color }]} />
+              <View style={[styles.wpShouldersMain, { borderColor: color }]} />
+            </View>
+            <View style={styles.wpPersonRight}>
+              <View style={[styles.wpHeadSide, { borderColor: color }]} />
+              <View style={[styles.wpShouldersSide, { borderColor: color }]} />
+            </View>
+          </View>
         </View>
       );
 
@@ -413,5 +430,52 @@ const styles = StyleSheet.create({
     height: 4,
     borderRadius: 1,
     transform: [{ rotate: '10deg' }],
+  },
+  // Watch Party (two minimalist silhouettes)
+  wpWrap: {
+    width: 17,
+    height: 14,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  wpPersonLeft: {
+    alignItems: 'center',
+    zIndex: 2,
+  },
+  wpPersonRight: {
+    alignItems: 'center',
+    marginLeft: -2.5,
+    marginBottom: 0.8,
+  },
+  wpHeadMain: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    borderWidth: 1.6,
+    marginBottom: 1.2,
+  },
+  wpShouldersMain: {
+    width: 10,
+    height: 5,
+    borderTopLeftRadius: 5,
+    borderTopRightRadius: 5,
+    borderTopWidth: 1.6,
+    borderLeftWidth: 1.6,
+    borderRightWidth: 1.6,
+  },
+  wpHeadSide: {
+    width: 4.8,
+    height: 4.8,
+    borderRadius: 2.4,
+    borderWidth: 1.4,
+    marginBottom: 1,
+  },
+  wpShouldersSide: {
+    width: 7.5,
+    height: 4,
+    borderTopRightRadius: 4,
+    borderTopWidth: 1.4,
+    borderRightWidth: 1.4,
   },
 });

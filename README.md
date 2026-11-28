@@ -15,12 +15,50 @@
 
 Uygulamayı herhangi bir derleme yapmadan doğrudan Android TV veya TV Box cihazınızda denemek için hazır derlenmiş bağımsız (standalone) APK dosyasını kullanabilirsiniz:
 
-- ⬇️ **[MovieTvApp-v3-release.apk (v3.0 Güncel Sürüm)](build/MovieTvApp-v3-release.apk)**  
-  *(Güncel Sürüm — Netflix / Prime Video tarzı yenilenmiş video oynatıcı ve kumandadan odaklanabilir ilerleme çubuğu (scrubber), monokrom sol navigasyon rayı, tek/çok sezonlu dizi detay sayfası ve çerçevesiz soft-focus bölüm listesi, 7 çoklu içerik kaynağı, 2 GB RAM dostu oturum önbelleği, akıcı native odak animasyonları, otomatik satır merkezleme ve modern Geri tuşu + çıkış onay penceresi.)*
+- ⬇️ **[MovieTvApp-v4-release.apk (v4.0 Güncel Sürüm)](build/MovieTvApp-v4-release.apk)**  
+  *(Güncel Sürüm — **Birlikte İzle (Watch Party)** ile farklı şehirlerden aynı filmi/diziyi canlı senkronize izleme, Firebase Realtime Database + Anonymous Auth tabanlı 6 haneli oda kodları, **Bekleme Odası** kurucu onay kapısı (`Kabul Et / Reddet`), 2 kişilik özel oda ve 5 kişilik grup odası, her iki tarafın oynat/duraklat/ileri-geri sarma yapabildiği **Ortak Kontrol**; Netflix / Prime Video tarzı odaklanabilir ilerleme çubuklu video oynatıcı, çekmece/detay odak izolasyonu, tek/çok sezonlu dizi detay sayfası ve 2 GB RAM optimizasyonu.)*
+
+---
+
+## 👥 Birlikte İzle (Watch Party) Ekran Görüntüleri
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/watch-party-hub.png" alt="Birlikte İzle Katılım Ekranı" width="100%" /><br/>
+      <sub><b>1. Birlikte İzle Katılım Ekranı</b> (Görünen Ad & 6 Haneli Oda Kodu)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/watch-party-movie-detail.png" alt="Detay Sayfasında Birlikte İzle" width="100%" /><br/>
+      <sub><b>2. Film / Dizi Detayından Tek Tuşla Oda Kurulumu</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/watch-party-room-drawer.png" alt="Oynatıcı İçi Oda Yönetimi" width="100%" /><br/>
+      <sub><b>3. Oynatıcı İçi Oda Kodu, Katılımcılar & Oda Kilidi Çekmecesi</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/watch-party-approval.png" alt="Bekleme Odası Katılma İsteği" width="100%" /><br/>
+      <sub><b>4. Bekleme Odası Koruması</b> (Kurucu Kabul Et / Reddet Onayı)</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/watch-party-synced-hud.png" alt="Canlı Ortak Kontrol Senkronu" width="75%" /><br/>
+  <sub><b>5. Canlı Ortak Kontrol Senkronu</b> (`VMR-BEC • 2 Kişi` ve uzaktan duraklatma HUD bildirimi)</sub>
+</p>
 
 ---
 
 ## 🚀 Özellikler
+
+- **👥 Birlikte İzle (Watch Party — v4.0):**
+  - Farklı şehirlerden veya farklı TV Box cihazlarından aynı film ve diziyi milisaniye seviyesinde senkronize izleme.
+  - **Bekleme Odası & 4 Katmanlı Güvenlik:** 6 haneli oda kodunu giren misafirler kurucu ekrandan `Kabul Et` diyene kadar akış URL'sine erişemez; kurucu isterse odayı kilitleyebilir veya katılımcıları çıkarabilir.
+  - **Özel Oda & Grup Modu:** Varsayılan **2 kişilik özel oda** (ilk katılımdan sonra otomatik kilitlenir) veya **5 kişiye kadar grup odası**.
+  - **Ortak Kontrol:** Oda kurucusu ve onaylı katılımcılar videoyu duraklatabilir, oynatabilir veya ileri-geri sarabilir; yapılan işlem tüm cihazlara anlık HUD bildirimiyle (`Merve duraklattı`) yansıtılır.
 
 - **%100 Uzaktan Kumanda (D-Pad) Navigasyonu:** Dokunmatik ekran gerektirmez; standart Android TV ve Bluetooth kumandalarla (Yukarı, Aşağı, Sol, Sağ, OK, Geri) odak kaybolması ve tuzak olmadan akıcı gezinme, anasayfada Geri tuşuyla sol menüye geçiş ve çıkış onay penceresi.
 - **Netflix / Prime Video Tarzı Modern TV Arayüzü:**
@@ -45,6 +83,7 @@ Uygulamayı herhangi bir derleme yapmadan doğrudan Android TV veya TV Box cihaz
 - **Framework:** [React Native TVOS](https://github.com/react-native-tvos/react-native-tvos) (v0.83)
 - **Dil:** TypeScript
 - **Video Çözücü:** `react-native-video` (ExoPlayer / Android Media3)
+- **Canlı Senkronizasyon & Güvenlik:** Firebase Realtime Database (`europe-west1`) & Anonymous Authentication
 - **Ayrıştırma (Parser):** `cheerio`
 - **Hedef Cihazlar:** Android TV 7.0+ (API 24 - API 36), Next Start 4K, Xiaomi Mi Box / Stick, Google TV, AOSP TV Box'lar.
 
