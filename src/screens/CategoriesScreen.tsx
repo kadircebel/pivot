@@ -10,9 +10,21 @@ import {
   View,
 } from 'react-native';
 import { TVFocusableCard } from '../components/TVFocusableCard';
+import { CacheStatusBadge } from '../components/CacheStatusBadge';
 import { ProviderRegistry } from '../providers/ProviderRegistry';
+import {
+  cacheKeys,
+  contentCache,
+  MAX_ITEMS_PER_LIST,
+  PaginatedCacheData,
+} from '../services/contentCache';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
+import {
+  computeCenteredGridOffset,
+  GRID_PADDING_TOP,
+  GRID_ROW_HEIGHT,
+} from '../utils/gridScroll';
 
 export interface CategoryItem {
   id: string;
@@ -72,6 +84,7 @@ interface CategoryTileProps {
   item: CategoryItem;
   index: number;
   hasTVPreferredFocus?: boolean;
+  nextFocusLeft?: number;
   onPress: (category: CategoryItem) => void;
   onFocus: (index: number) => void;
 }
@@ -80,6 +93,7 @@ const CategoryTile: React.FC<CategoryTileProps> = React.memo(({
   item,
   index,
   hasTVPreferredFocus = false,
+  nextFocusLeft,
   onPress,
   onFocus,
 }) => {
@@ -106,7 +120,9 @@ const CategoryTile: React.FC<CategoryTileProps> = React.memo(({
   return (
     <Pressable
       focusable={true}
+      android_disableSound={true}
       hasTVPreferredFocus={hasTVPreferredFocus}
+      nextFocusLeft={nextFocusLeft}
       onFocus={handleFocus}
       onBlur={handleBlur}
       onPress={() => onPress(item)}
@@ -140,10 +156,16 @@ const CategoryTile: React.FC<CategoryTileProps> = React.memo(({
 });
 
 interface CategoriesScreenProps {
+  refreshNonce?: number;
+  sidebarFocusTag?: number;
   onSelectMovie?: (item: MediaItem) => void;
 }
 
-export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovie }) => {
+export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
+  refreshNonce = 0,
+  sidebarFocusTag,
+  onSelectMovie,
+}) => {
   const [selectedCategory, setSelectedCategory] = useState<CategoryItem | null>(null);
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
   const [movies, setMovies] = useState<MediaItem[]>([]);
@@ -152,18 +174,63 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
   const [hasNextPage, setHasNextPage] = useState<boolean>(true);
   const [initialLoading, setInitialLoading] = useState<boolean>(false);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [dataSource, setDataSource] = useState<'fresh' | 'cached'>('fresh');
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
 
   const provider = ProviderRegistry.getActiveProvider();
+  const categories: CategoryItem[] = provider.getCategories
+    ? provider.getCategories()
+    : CATEGORIES;
   const moviesListRef = useRef<FlatList<MediaItem>>(null);
   const categoriesListRef = useRef<FlatList<CategoryItem>>(null);
   const lastMovieRowIndexRef = useRef<number>(0);
+  const moviesViewportHeightRef = useRef<number>(460);
+  const categoryScrollYRef = useRef<number>(0);
+  const movieScrollYRef = useRef<number>(0);
+  const categoryScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const movieScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (categoryScrollTimerRef.current) clearTimeout(categoryScrollTimerRef.current);
+      if (movieScrollTimerRef.current) clearTimeout(movieScrollTimerRef.current);
+    };
+  }, []);
+
+  const handleCategoryScroll = useCallback((e: any) => {
+    categoryScrollYRef.current = e.nativeEvent.contentOffset.y;
+  }, []);
+
+  const handleMovieScroll = useCallback((e: any) => {
+    movieScrollYRef.current = e.nativeEvent.contentOffset.y;
+  }, []);
+
+  const handleMoviesListLayout = useCallback((e: any) => {
+    moviesViewportHeightRef.current = e.nativeEvent.layout.height;
+  }, []);
+
+  const getMovieOffsetForRow = useCallback((rowIndex: number) => {
+    return computeCenteredGridOffset({
+      rowIndex,
+      totalItems: moviesRef.current.length,
+      numColumns: 5,
+      viewportHeight: moviesViewportHeightRef.current,
+      rowHeight: GRID_ROW_HEIGHT,
+      paddingTop: GRID_PADDING_TOP,
+      paddingBottom: 24,
+      footerHeight: 60,
+    });
+  }, []);
+
+  const moviesRef = useRef<MediaItem[]>([]);
   const isFetchingRef = useRef<boolean>(false);
   const pageRef = useRef<number>(1);
+  const totalPagesRef = useRef<number>(150);
   const hasNextRef = useRef<boolean>(true);
   const categoryRef = useRef<CategoryItem | null>(null);
+  const prevRefreshNonceRef = useRef<number>(refreshNonce);
 
-  // Kategoriye odaklanıldığında satırı ekranın ferah üst-orta bölgesine kaydır (Altta kesilmeyi %100 önler)
+  // Kategoriye odaklanıldığında satırı ekranın ferah üst-orta bölgesine kaydır (animasyon bitiminde kayma varsa düzelt)
   const handleCategoryFocus = useCallback((index: number) => {
     const rowIndex = Math.floor(index / 3);
     const targetOffset = Math.max(0, (rowIndex - 1) * ROW_HEIGHT);
@@ -172,14 +239,46 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
       offset: targetOffset,
       animated: true,
     });
+    if (categoryScrollTimerRef.current) clearTimeout(categoryScrollTimerRef.current);
+    categoryScrollTimerRef.current = setTimeout(() => {
+      if (Math.abs(categoryScrollYRef.current - targetOffset) > 6) {
+        categoriesListRef.current?.scrollToOffset({
+          offset: targetOffset,
+          animated: true,
+        });
+      }
+    }, 280);
   }, []);
 
-  // Kategori seçildiğinde Sayfa 1 filmlerini çek
+  // Kategori seçildiğinde Sayfa 1 filmlerini çek (Önbellek varsa anında yükle)
   const handleSelectCategory = useCallback(
-    async (category: CategoryItem) => {
+    async (category: CategoryItem, forceRefresh: boolean = false) => {
       setSelectedCategory(category);
       setLastSelectedId(category.id);
       categoryRef.current = category;
+      lastMovieRowIndexRef.current = 0;
+
+      if (!forceRefresh) {
+        const cached = contentCache.get<PaginatedCacheData>(
+          cacheKeys.category(provider.id, category.path)
+        );
+        if (cached && cached.data.items.length > 0) {
+          moviesRef.current = cached.data.items;
+          setMovies(cached.data.items);
+          pageRef.current = cached.data.currentPage;
+          setPage(cached.data.currentPage);
+          hasNextRef.current = cached.data.hasNextPage;
+          setHasNextPage(cached.data.hasNextPage);
+          totalPagesRef.current = cached.data.totalPages || 150;
+          setTotalPages(cached.data.totalPages || 150);
+          setDataSource('cached');
+          setFetchedAt(cached.fetchedAt);
+          isFetchingRef.current = false;
+          setInitialLoading(false);
+          return;
+        }
+      }
+
       setInitialLoading(true);
       isFetchingRef.current = true;
       pageRef.current = 1;
@@ -188,21 +287,37 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
       try {
         const res = await provider.getMovies(1, category.path);
         if (res && res.items && res.items.length > 0) {
+          moviesRef.current = res.items;
           setMovies(res.items);
           pageRef.current = res.currentPage;
           setPage(res.currentPage);
           hasNextRef.current = res.hasNextPage;
           setHasNextPage(res.hasNextPage);
+          const resolvedTotalPages = res.totalPages || 150;
           if (res.totalPages) {
+            totalPagesRef.current = res.totalPages;
             setTotalPages(res.totalPages);
           }
+          const saved = contentCache.set<PaginatedCacheData>(
+            cacheKeys.category(provider.id, category.path),
+            {
+              items: res.items,
+              currentPage: res.currentPage,
+              totalPages: resolvedTotalPages,
+              hasNextPage: res.hasNextPage,
+            }
+          );
+          setDataSource('fresh');
+          setFetchedAt(saved.fetchedAt);
         } else {
+          moviesRef.current = [];
           setMovies([]);
           hasNextRef.current = false;
           setHasNextPage(false);
         }
       } catch (err) {
         console.warn('Category movies fetch error:', err);
+        moviesRef.current = [];
         setMovies([]);
       } finally {
         isFetchingRef.current = false;
@@ -212,10 +327,20 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
     [provider]
   );
 
+  // Sol menüden "Sayfayı Yenile" tetiklendiğinde açık kategoriyi baştan çek
+  useEffect(() => {
+    if (prevRefreshNonceRef.current === refreshNonce) return;
+    prevRefreshNonceRef.current = refreshNonce;
+    if (categoryRef.current) {
+      handleSelectCategory(categoryRef.current, true);
+    }
+  }, [handleSelectCategory, refreshNonce]);
+
   // Kategoriler listesine geri dön (Yalnızca Kumanda Geri Tuşu ile)
   const handleBackToCategories = useCallback(() => {
     setSelectedCategory(null);
     categoryRef.current = null;
+    moviesRef.current = [];
     setMovies([]);
     pageRef.current = 1;
     setPage(1);
@@ -254,11 +379,12 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
     try {
       const res = await provider.getMovies(nextPage, currentCat.path);
       if (res && res.items && res.items.length > 0) {
-        setMovies((prev) => {
-          const existingIds = new Set(prev.map((m) => m.id));
-          const newUnique = res.items.filter((m) => !existingIds.has(m.id));
-          return [...prev, ...newUnique];
-        });
+        const prev = moviesRef.current;
+        const existingIds = new Set(prev.map((m) => m.id));
+        const newUnique = res.items.filter((m) => !existingIds.has(m.id));
+        const merged = [...prev, ...newUnique];
+        moviesRef.current = merged;
+        setMovies(merged);
 
         pageRef.current = res.currentPage;
         setPage(res.currentPage);
@@ -267,7 +393,20 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
         setHasNextPage(res.hasNextPage);
 
         if (res.totalPages) {
+          totalPagesRef.current = res.totalPages;
           setTotalPages(res.totalPages);
+        }
+
+        if (merged.length <= MAX_ITEMS_PER_LIST) {
+          contentCache.set<PaginatedCacheData>(
+            cacheKeys.category(provider.id, currentCat.path),
+            {
+              items: merged,
+              currentPage: res.currentPage,
+              totalPages: res.totalPages || totalPagesRef.current,
+              hasNextPage: res.hasNextPage,
+            }
+          );
         }
       } else {
         hasNextRef.current = false;
@@ -281,38 +420,64 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
     }
   }, [provider]);
 
-  // TV D-Pad Kumanda: Aşağı inildiğinde aktif seçili satırı tepeye çek ve altındaki görünmeyen satırı ekrana getir
+  // TV D-Pad Kumanda: Odaklanan satırı dikey ortala, ilk satırı tepede ve son satırı tüm başlıklarıyla ekranda tut
   const handleItemFocus = useCallback(
     (index: number) => {
       const rowIndex = Math.floor(index / 5);
       if (rowIndex !== lastMovieRowIndexRef.current) {
         lastMovieRowIndexRef.current = rowIndex;
-        const targetOffset = rowIndex * MOVIE_ROW_HEIGHT;
+        const targetOffset = getMovieOffsetForRow(rowIndex);
         moviesListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
+        if (movieScrollTimerRef.current) clearTimeout(movieScrollTimerRef.current);
+        movieScrollTimerRef.current = setTimeout(() => {
+          const latestOffset = getMovieOffsetForRow(lastMovieRowIndexRef.current);
+          if (Math.abs(movieScrollYRef.current - latestOffset) > 6) {
+            moviesListRef.current?.scrollToOffset({
+              offset: latestOffset,
+              animated: true,
+            });
+          }
+        }, 280);
       }
 
       // Liste sonuna 3 satır (15 film) kala bir sonraki sayfayı erkenden çek
       if (
-        index >= movies.length - 15 &&
+        index >= moviesRef.current.length - 15 &&
         !isFetchingRef.current &&
         hasNextRef.current
       ) {
         loadMore();
       }
     },
-    [loadMore, movies.length]
+    [getMovieOffsetForRow, loadMore]
   );
 
   // Yeni sayfa eklendiğinde Android ScrollView'ın satır hizasını bozmasını önle
   useEffect(() => {
     if (lastMovieRowIndexRef.current > 0) {
-      const targetOffset = lastMovieRowIndexRef.current * MOVIE_ROW_HEIGHT;
+      const targetOffset = getMovieOffsetForRow(lastMovieRowIndexRef.current);
       const timer = setTimeout(() => {
-        moviesListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
-      }, 50);
+        if (Math.abs(movieScrollYRef.current - targetOffset) > 6) {
+          moviesListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
+        }
+      }, 120);
       return () => clearTimeout(timer);
     }
-  }, [movies.length]);
+  }, [getMovieOffsetForRow, movies.length]);
+
+  const movieKeyExtractor = useCallback(
+    (item: MediaItem, index: number) => `${item.id}-${index}`,
+    []
+  );
+
+  const handleMovieCardFocus = useCallback(
+    (_item: MediaItem, index?: number) => {
+      if (index !== undefined) {
+        handleItemFocus(index);
+      }
+    },
+    [handleItemFocus]
+  );
 
   const renderMovieCard = useCallback(
     ({ item, index }: { item: MediaItem; index: number }) => (
@@ -320,12 +485,14 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
         item={item}
         width={140}
         height={170}
+        cardIndex={index}
         hasTVPreferredFocus={index === 0}
-        onFocus={() => handleItemFocus(index)}
-        onPress={() => onSelectMovie?.(item)}
+        nextFocusLeft={index % 5 === 0 ? sidebarFocusTag : undefined}
+        onFocus={handleMovieCardFocus}
+        onPress={onSelectMovie}
       />
     ),
-    [handleItemFocus, onSelectMovie]
+    [handleMovieCardFocus, onSelectMovie, sidebarFocusTag]
   );
 
   // Sabit yükseklikli alt bilgi (yüklenirken layout kaymasını ve titremeyi kesin olarak önler)
@@ -359,8 +526,13 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
         <View style={styles.header}>
           <View style={styles.titleRow}>
             <Text style={styles.headerTitle}>{selectedCategory.name}</Text>
-            <View style={styles.countBadge}>
-              <Text style={styles.countText}>Sayfa {page} / {totalPages}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={styles.countBadge}>
+                <Text style={styles.countText}>Sayfa {page} / {totalPages}</Text>
+              </View>
+              {!initialLoading && movies.length > 0 ? (
+                <CacheStatusBadge source={dataSource} fetchedAt={fetchedAt} />
+              ) : null}
             </View>
           </View>
           <Text style={styles.headerSubtitle}>
@@ -375,6 +547,7 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
             style={styles.loaderBox}
             focusable={true}
             hasTVPreferredFocus={true}
+            android_disableSound={true}
           >
             <ActivityIndicator size="large" color={Colors.primary} />
             <Text style={styles.loadingText}>
@@ -382,29 +555,34 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
             </Text>
           </Pressable>
         ) : (
-          <FlatList
-            key={`category-movies-grid-5col-${selectedCategory.id}`}
-            ref={moviesListRef}
-            data={movies}
-            renderItem={renderMovieCard}
-            keyExtractor={(item, index) => `${item.id}-${index}`}
-            numColumns={5}
-            columnWrapperStyle={styles.columnWrapper}
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.gridContent}
-            removeClippedSubviews={false}
-            windowSize={11}
-            initialNumToRender={30}
-            maxToRenderPerBatch={30}
-            onEndReached={loadMore}
-            onEndReachedThreshold={0.5}
-            ListFooterComponent={renderFooter}
-            ListEmptyComponent={
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyText}>Bu kategoride film bulunamadı.</Text>
-              </View>
-            }
-          />
+          <View style={styles.listWrapper} onLayout={handleMoviesListLayout}>
+            <FlatList
+              key={`category-movies-grid-5col-${selectedCategory.id}`}
+              ref={moviesListRef}
+              data={movies}
+              extraData={sidebarFocusTag}
+              renderItem={renderMovieCard}
+              keyExtractor={movieKeyExtractor}
+              onScroll={handleMovieScroll}
+              scrollEventThrottle={150}
+              numColumns={5}
+              columnWrapperStyle={styles.columnWrapper}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.gridContent}
+              removeClippedSubviews={false}
+              windowSize={11}
+              initialNumToRender={30}
+              maxToRenderPerBatch={30}
+              onEndReached={loadMore}
+              onEndReachedThreshold={0.5}
+              ListFooterComponent={renderFooter}
+              ListEmptyComponent={
+                <View style={styles.emptyBox}>
+                  <Text style={styles.emptyText}>Bu kategoride film bulunamadı.</Text>
+                </View>
+              }
+            />
+          </View>
         )}
       </View>
     );
@@ -416,32 +594,38 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({ onSelectMovi
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Kategoriler</Text>
         <Text style={styles.headerSubtitle}>
-          Tüm film türleri ve arşiv (Toplam 35 Kategori)
+          Tüm film türleri ve arşiv (Toplam {categories.length} Kategori)
         </Text>
       </View>
 
-      <FlatList
-        key="categories-tiles-grid-3col"
-        ref={categoriesListRef}
-        data={CATEGORIES}
-        renderItem={({ item, index }) => (
-          <CategoryTile
-            item={item}
-            index={index}
-            hasTVPreferredFocus={
-              lastSelectedId ? item.id === lastSelectedId : index === 0
-            }
-            onFocus={handleCategoryFocus}
-            onPress={handleSelectCategory}
-          />
-        )}
-        keyExtractor={(item) => item.id}
-        numColumns={3}
-        columnWrapperStyle={styles.categoryColumnWrapper}
-        showsVerticalScrollIndicator={false}
-        removeClippedSubviews={false}
-        contentContainerStyle={styles.categoryGridContent}
-      />
+      <View style={styles.listWrapper}>
+        <FlatList
+          key="categories-tiles-grid-3col"
+          ref={categoriesListRef}
+          data={categories}
+          extraData={sidebarFocusTag}
+          onScroll={handleCategoryScroll}
+          scrollEventThrottle={150}
+          renderItem={({ item, index }) => (
+            <CategoryTile
+              item={item}
+              index={index}
+              hasTVPreferredFocus={
+                lastSelectedId ? item.id === lastSelectedId : index === 0
+              }
+              nextFocusLeft={index % 3 === 0 ? sidebarFocusTag : undefined}
+              onFocus={handleCategoryFocus}
+              onPress={handleSelectCategory}
+            />
+          )}
+          keyExtractor={(item) => item.id}
+          numColumns={3}
+          columnWrapperStyle={styles.categoryColumnWrapper}
+          showsVerticalScrollIndicator={false}
+          removeClippedSubviews={false}
+          contentContainerStyle={styles.categoryGridContent}
+        />
+      </View>
     </View>
   );
 };
@@ -488,6 +672,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   categoryGridContent: {
+    paddingTop: 8,
     paddingBottom: 240, // Geniş alt tampon: En son satırdaki seçimler ekran dışında kalmaz
   },
   categoryColumnWrapper: {
@@ -565,9 +750,14 @@ const styles = StyleSheet.create({
   flatList: {
     flex: 1,
   },
+  listWrapper: {
+    flex: 1,
+    overflow: 'hidden',
+  },
   gridContent: {
+    paddingTop: GRID_PADDING_TOP,
     paddingHorizontal: 46,
-    paddingBottom: 480, // En son satırın dahi ekranın en tepesine kadar çıkabilmesi için tam ekran tampon
+    paddingBottom: 24,
   },
   columnWrapper: {
     gap: 26,

@@ -54,16 +54,26 @@ export interface PaginatedResult {
   totalPages?: number;
 }
 
+export interface CategoryOption {
+  id: string;
+  name: string;
+  path: string;
+}
+
 export interface IMovieSourceProvider {
   readonly id: string;
   readonly name: string;
   readonly baseUrl: string;
   readonly version: string;
+  readonly subtitle?: string;
+  readonly languageLabel?: string;
+  readonly supportsSeries?: boolean;
 
   getHome(): Promise<HomeData>;
   getMovies(page: number, categorySlug?: string): Promise<PaginatedResult>;
   getSeries(page: number): Promise<PaginatedResult>;
   search(query: string, page?: number): Promise<PaginatedResult>;
   getDetails(detailUrl: string): Promise<MediaDetail>;
+  getCategories?(): CategoryOption[];
   resolveVideoUrl?(source: VideoSourceOption, detailUrl: string): Promise<string>;
 }

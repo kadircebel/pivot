@@ -11,10 +11,15 @@ import {
 } from 'react-native';
 import { TVFocusableCard } from '../components/TVFocusableCard';
 import { ProviderRegistry } from '../providers/ProviderRegistry';
+import { logError } from '../services/appLogger';
+import { cacheKeys, contentCache } from '../services/contentCache';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
-
-const ROW_HEIGHT = 240;
+import {
+  computeCenteredGridOffset,
+  GRID_PADDING_TOP,
+  GRID_ROW_HEIGHT,
+} from '../utils/gridScroll';
 
 const SUGGESTIONS = [
   'Örümcek Adam',
@@ -27,10 +32,14 @@ const SUGGESTIONS = [
 ];
 
 interface SearchScreenProps {
+  sidebarFocusTag?: number;
   onSelectMovie?: (item: MediaItem) => void;
 }
 
-export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => {
+export const SearchScreen: React.FC<SearchScreenProps> = ({
+  sidebarFocusTag,
+  onSelectMovie,
+}) => {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<MediaItem[]>([]);
@@ -38,7 +47,38 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
   const [isInputFocused, setIsInputFocused] = useState(false);
 
   const flatListRef = useRef<FlatList<MediaItem>>(null);
+  const resultsRef = useRef<MediaItem[]>([]);
   const lastRowIndexRef = useRef<number>(0);
+  const viewportHeightRef = useRef<number>(330);
+  const scrollYRef = useRef<number>(0);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    };
+  }, []);
+
+  const handleScroll = useCallback((e: any) => {
+    scrollYRef.current = e.nativeEvent.contentOffset.y;
+  }, []);
+
+  const handleListLayout = useCallback((e: any) => {
+    viewportHeightRef.current = e.nativeEvent.layout.height;
+  }, []);
+
+  const getOffsetForRow = useCallback((rowIndex: number) => {
+    return computeCenteredGridOffset({
+      rowIndex,
+      totalItems: resultsRef.current.length,
+      numColumns: 5,
+      viewportHeight: viewportHeightRef.current,
+      rowHeight: GRID_ROW_HEIGHT,
+      paddingTop: GRID_PADDING_TOP,
+      paddingBottom: 36,
+      footerHeight: 0,
+    });
+  }, []);
   const provider = ProviderRegistry.getActiveProvider();
   const searchTimeoutRef = useRef<any>(null);
   const inputRef = useRef<TextInput>(null);
@@ -74,11 +114,15 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
       setHasSearched(!!q);
       try {
         const res = await provider.search(q);
-        setResults(res.items || []);
+        const items = res.items || [];
+        resultsRef.current = items;
+        setResults(items);
         lastRowIndexRef.current = 0;
         flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
       } catch (err) {
+        logError('SearchScreen', 'search_error', err, { provider: provider.id, query: q });
         console.warn('Search error:', err);
+        resultsRef.current = [];
         setResults([]);
       } finally {
         setLoading(false);
@@ -108,17 +152,32 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
     [executeSearch]
   );
 
-  // Sayfa ilk açıldığında popüler içerikleri getir
+  // Sayfa ilk açıldığında popüler içerikleri getir (Önbellekte yoksa)
   useEffect(() => {
+    const cachedPopular = contentCache.get<MediaItem[]>(
+      cacheKeys.searchPopular(provider.id)
+    );
+    if (cachedPopular && cachedPopular.data.length > 0) {
+      resultsRef.current = cachedPopular.data;
+      setResults(cachedPopular.data);
+      return () => {
+        if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+      };
+    }
+
     let isMounted = true;
     provider
       .search('')
       .then((res) => {
         if (isMounted && res.items && res.items.length > 0) {
+          resultsRef.current = res.items;
           setResults(res.items);
+          contentCache.set(cacheKeys.searchPopular(provider.id), res.items);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        logError('SearchScreen', 'popular_error', err, { provider: provider.id });
+      });
 
     return () => {
       isMounted = false;
@@ -126,15 +185,28 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
     };
   }, [provider]);
 
-  // TV D-Pad Kumanda: Aşağı inildiğinde aktif seçili satırı tepeye çek
-  const handleItemFocus = useCallback((index: number) => {
-    const rowIndex = Math.floor(index / 5);
-    if (rowIndex !== lastRowIndexRef.current) {
-      lastRowIndexRef.current = rowIndex;
-      const targetOffset = rowIndex * ROW_HEIGHT;
-      flatListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
-    }
-  }, []);
+  // TV D-Pad Kumanda: Odaklanan satırı dikey ortala, ilk satırı tepede ve son satırı tüm başlıklarıyla ekranda tut
+  const handleItemFocus = useCallback(
+    (index: number) => {
+      const rowIndex = Math.floor(index / 5);
+      if (rowIndex !== lastRowIndexRef.current) {
+        lastRowIndexRef.current = rowIndex;
+        const targetOffset = getOffsetForRow(rowIndex);
+        flatListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
+        if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = setTimeout(() => {
+          const latestOffset = getOffsetForRow(lastRowIndexRef.current);
+          if (Math.abs(scrollYRef.current - latestOffset) > 6) {
+            flatListRef.current?.scrollToOffset({
+              offset: latestOffset,
+              animated: true,
+            });
+          }
+        }, 280);
+      }
+    },
+    [getOffsetForRow]
+  );
 
   const handleClear = useCallback(() => {
     setQuery('');
@@ -152,6 +224,20 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
     [executeSearch]
   );
 
+  const keyExtractor = useCallback(
+    (item: MediaItem, index: number) => `${item.id}-${index}`,
+    []
+  );
+
+  const handleCardFocus = useCallback(
+    (_item: MediaItem, index?: number) => {
+      if (index !== undefined) {
+        handleItemFocus(index);
+      }
+    },
+    [handleItemFocus]
+  );
+
   const renderCard = useCallback(
     ({ item, index }: { item: MediaItem; index: number }) => {
       const isFirstRow = index < 5;
@@ -160,13 +246,15 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
           item={item}
           width={140}
           height={170}
+          cardIndex={index}
           nextFocusUp={isFirstRow ? (firstChipTag || searchBarTag) : undefined}
-          onFocus={() => handleItemFocus(index)}
-          onPress={() => onSelectMovie?.(item)}
+          nextFocusLeft={index % 5 === 0 ? sidebarFocusTag : undefined}
+          onFocus={handleCardFocus}
+          onPress={onSelectMovie}
         />
       );
     },
-    [firstChipTag, handleItemFocus, onSelectMovie, searchBarTag]
+    [firstChipTag, handleCardFocus, onSelectMovie, searchBarTag, sidebarFocusTag]
   );
 
   return (
@@ -188,6 +276,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
             hasTVPreferredFocus={true}
             android_disableSound={true}
             nextFocusDown={firstChipTag}
+            nextFocusLeft={sidebarFocusTag}
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
             onPress={() => {
@@ -267,6 +356,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
                 focusable={true}
                 android_disableSound={true}
                 nextFocusUp={searchBarTag}
+                nextFocusLeft={idx === 0 ? sidebarFocusTag : undefined}
                 onPress={() => handleSuggestionPress(item)}
                 onLayout={idx === 0 ? updateNativeTags : undefined}
                 style={({ focused }) => [
@@ -299,21 +389,26 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectMovie }) => 
           <Text style={styles.loadingText}>Sonuçlar aranıyor...</Text>
         </View>
       ) : results.length > 0 ? (
-        <FlatList
-          key="search-grid-5col"
-          ref={flatListRef}
-          data={results}
-          renderItem={renderCard}
-          keyExtractor={(item, index) => `${item.id}-${index}`}
-          numColumns={5}
-          columnWrapperStyle={styles.columnWrapper}
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.gridContent}
-          removeClippedSubviews={false}
-          windowSize={11}
-          initialNumToRender={20}
-          maxToRenderPerBatch={20}
-        />
+        <View style={styles.listWrapper} onLayout={handleListLayout}>
+          <FlatList
+            key="search-grid-5col"
+            ref={flatListRef}
+            data={results}
+            extraData={sidebarFocusTag}
+            renderItem={renderCard}
+            keyExtractor={keyExtractor}
+            onScroll={handleScroll}
+            scrollEventThrottle={150}
+            numColumns={5}
+            columnWrapperStyle={styles.columnWrapper}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.gridContent}
+            removeClippedSubviews={false}
+            windowSize={11}
+            initialNumToRender={20}
+            maxToRenderPerBatch={20}
+          />
+        </View>
       ) : hasSearched ? (
         <View style={styles.emptyBox}>
           <Text style={styles.emptyIcon}>🎬</Text>
@@ -475,9 +570,14 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#FFFFFF',
   },
+  listWrapper: {
+    flex: 1,
+    overflow: 'hidden',
+  },
   gridContent: {
+    paddingTop: GRID_PADDING_TOP,
     paddingHorizontal: 46, // 46px simetrik kenar hizalaması
-    paddingBottom: 480, // Aşağı kaydırmada son satırın da rahatça tepeye çıkması için tampon
+    paddingBottom: 36,
   },
   columnWrapper: {
     gap: 26, // 5 kart (140) + 4 boşluk (26) = 804px. 804 + 92 = 896px tam TV alanı

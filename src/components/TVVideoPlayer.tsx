@@ -4,30 +4,31 @@ import {
   Animated,
   BackHandler,
   Dimensions,
+  findNodeHandle,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  TVFocusGuideView,
   useTVEventHandler,
   View,
 } from 'react-native';
-import Video, {
-  SelectedTrack,
-  SelectedTrackType,
-  TextTrackType,
-} from 'react-native-video';
+import Video, { SelectedTrack, SelectedTrackType } from 'react-native-video';
 import { VideoSourceOption } from '../core/interfaces/IMovieSourceProvider';
+import { ProviderRegistry } from '../providers/ProviderRegistry';
+import { logError, logEvent } from '../services/appLogger';
 import {
   ExtractedStream,
   formatTime,
-  SubtitleCue,
-  SubtitleTrack,
   parseVtt,
   resolveSubtitleNameAndLanguage,
+  SubtitleCue,
 } from '../services/streamExtractor';
+import { PlayerIconName, TVPlayerIcon } from './TVPlayerIcons';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const SCREEN_RATIO = SCREEN_WIDTH / SCREEN_HEIGHT;
+const DRAWER_WIDTH = 376;
 
 interface SubtitleItem {
   index: number;
@@ -48,31 +49,43 @@ interface TVVideoPlayerProps {
   onNextEpisode?: () => void;
 }
 
-type AspectRatioMode = 'contain' | 'cover' | 'stretch';
+type AspectRatioMode = 'contain' | 'cover' | 'zoom' | 'stretch';
 type DrawerType = 'audio' | 'subtitle' | 'sources' | 'aspect' | null;
+type ControlId =
+  | 'back'
+  | 'scrubber'
+  | 'play'
+  | 'audio'
+  | 'subtitle'
+  | 'aspect'
+  | 'sources'
+  | 'nextEp';
 
 interface TVControlButtonProps {
-  id?: string;
+  id: ControlId;
   title: string;
-  icon?: string;
+  icon: PlayerIconName;
   active?: boolean;
+  featured?: boolean;
   hasPreferredFocus?: boolean;
   buttonRef?: React.Ref<any>;
-  onFocusCallback?: () => void;
+  onFocusId: (id: ControlId) => void;
   onPress: () => void;
 }
 
 /**
- * Siyah-Beyaz IPTV Alt Bar Kontrol Butonu
+ * Netflix / Prime Video stili monokrom ikonlu kumanda kontrol butonu (sifir elevation)
  */
 const TVControlButton: React.FC<TVControlButtonProps> = React.memo(
   ({
+    id,
     title,
     icon,
     active,
+    featured,
     hasPreferredFocus,
     buttonRef,
-    onFocusCallback,
+    onFocusId,
     onPress,
   }) => {
     const [focused, setFocused] = useState(false);
@@ -81,21 +94,23 @@ const TVControlButton: React.FC<TVControlButtonProps> = React.memo(
     const handleFocus = useCallback(() => {
       setFocused(true);
       Animated.timing(scaleAnim, {
-        toValue: 1.08,
-        duration: 120,
+        toValue: 1.07,
+        duration: 110,
         useNativeDriver: true,
       }).start();
-      onFocusCallback?.();
-    }, [scaleAnim, onFocusCallback]);
+      onFocusId(id);
+    }, [id, onFocusId, scaleAnim]);
 
     const handleBlur = useCallback(() => {
       setFocused(false);
       Animated.timing(scaleAnim, {
         toValue: 1.0,
-        duration: 120,
+        duration: 110,
         useNativeDriver: true,
       }).start();
     }, [scaleAnim]);
+
+    const fgColor = focused ? '#0B0C10' : '#FFFFFF';
 
     return (
       <Pressable
@@ -111,30 +126,30 @@ const TVControlButton: React.FC<TVControlButtonProps> = React.memo(
         <Animated.View
           style={[
             styles.controlButton,
-            focused ? styles.controlButtonFocused : styles.controlButtonNormal,
-            active && !focused && styles.controlButtonActive,
+            featured ? styles.controlButtonFeatured : styles.controlButtonNormal,
+            focused && styles.controlButtonFocused,
             { transform: [{ scale: scaleAnim }] },
           ]}
         >
-          {icon ? (
-            <Text
-              style={[
-                styles.controlButtonIcon,
-                focused && styles.controlButtonTextFocused,
-              ]}
-            >
-              {icon}
-            </Text>
-          ) : null}
+          <TVPlayerIcon name={icon} color={fgColor} size={featured ? 18 : 16} />
           <Text
             style={[
               styles.controlButtonText,
+              featured && styles.controlButtonTextFeatured,
               focused && styles.controlButtonTextFocused,
             ]}
             numberOfLines={1}
           >
             {title}
           </Text>
+          {active ? (
+            <View
+              style={[
+                styles.controlActiveDot,
+                focused && styles.controlActiveDotFocused,
+              ]}
+            />
+          ) : null}
         </Animated.View>
       </Pressable>
     );
@@ -150,7 +165,7 @@ interface DrawerItemProps {
 }
 
 /**
- * Siyah-Beyaz IPTV Yandan Açılır Menü (Side Drawer) Elemanı
+ * Netflix tarzi sag cekmece secenek satiri (#111218 uyumlu, #E50914 aktif serit)
  */
 const DrawerItem: React.FC<DrawerItemProps> = React.memo(
   ({ title, subtitle, active, hasPreferredFocus, onPress }) => {
@@ -160,8 +175,8 @@ const DrawerItem: React.FC<DrawerItemProps> = React.memo(
     const handleFocus = useCallback(() => {
       setFocused(true);
       Animated.timing(scaleAnim, {
-        toValue: 1.04,
-        duration: 120,
+        toValue: 1.03,
+        duration: 110,
         useNativeDriver: true,
       }).start();
     }, [scaleAnim]);
@@ -170,7 +185,7 @@ const DrawerItem: React.FC<DrawerItemProps> = React.memo(
       setFocused(false);
       Animated.timing(scaleAnim, {
         toValue: 1.0,
-        duration: 120,
+        duration: 110,
         useNativeDriver: true,
       }).start();
     }, [scaleAnim]);
@@ -188,10 +203,22 @@ const DrawerItem: React.FC<DrawerItemProps> = React.memo(
         <Animated.View
           style={[
             styles.drawerItem,
-            focused ? styles.drawerItemFocused : styles.drawerItemNormal,
+            focused
+              ? styles.drawerItemFocused
+              : active
+              ? styles.drawerItemActive
+              : styles.drawerItemNormal,
             { transform: [{ scale: scaleAnim }] },
           ]}
         >
+          {active ? (
+            <View
+              style={[
+                styles.drawerActiveAccent,
+                focused && styles.drawerActiveAccentFocused,
+              ]}
+            />
+          ) : null}
           <View style={styles.drawerItemLeft}>
             <Text
               style={[
@@ -208,29 +235,21 @@ const DrawerItem: React.FC<DrawerItemProps> = React.memo(
                   styles.drawerItemSubtitle,
                   focused && styles.drawerItemSubtitleFocused,
                 ]}
-                numberOfLines={1}
+                numberOfLines={2}
               >
                 {subtitle}
               </Text>
             ) : null}
           </View>
-          {active && (
-            <View
-              style={[
-                styles.activeBadge,
-                focused && styles.activeBadgeFocused,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.activeBadgeText,
-                  focused && styles.activeBadgeTextFocused,
-                ]}
-              >
-                ● Aktif
-              </Text>
+          {active ? (
+            <View style={styles.drawerCheckWrap}>
+              <TVPlayerIcon
+                name="check"
+                color={focused ? '#0B0C10' : '#E50914'}
+                size={16}
+              />
             </View>
-          )}
+          ) : null}
         </Animated.View>
       </Pressable>
     );
@@ -240,15 +259,12 @@ const DrawerItem: React.FC<DrawerItemProps> = React.memo(
 interface ErrorButtonProps {
   buttonRef?: React.Ref<any>;
   title: string;
-  icon?: string;
+  icon: PlayerIconName;
   isPrimary?: boolean;
   hasPreferredFocus?: boolean;
   onPress: () => void;
 }
 
-/**
- * TV Kumandası Uyumlu Oynatma Hatası Butonu
- */
 const ErrorButton: React.FC<ErrorButtonProps> = React.memo(
   ({ buttonRef, title, icon, isPrimary, hasPreferredFocus, onPress }) => {
     const [focused, setFocused] = useState(false);
@@ -257,8 +273,8 @@ const ErrorButton: React.FC<ErrorButtonProps> = React.memo(
     const handleFocus = useCallback(() => {
       setFocused(true);
       Animated.timing(scaleAnim, {
-        toValue: 1.08,
-        duration: 120,
+        toValue: 1.06,
+        duration: 110,
         useNativeDriver: true,
       }).start();
     }, [scaleAnim]);
@@ -267,10 +283,12 @@ const ErrorButton: React.FC<ErrorButtonProps> = React.memo(
       setFocused(false);
       Animated.timing(scaleAnim, {
         toValue: 1.0,
-        duration: 120,
+        duration: 110,
         useNativeDriver: true,
       }).start();
     }, [scaleAnim]);
+
+    const fgColor = focused && !isPrimary ? '#0B0C10' : '#FFFFFF';
 
     return (
       <Pressable
@@ -294,16 +312,7 @@ const ErrorButton: React.FC<ErrorButtonProps> = React.memo(
             { transform: [{ scale: scaleAnim }] },
           ]}
         >
-          {icon ? (
-            <Text
-              style={[
-                styles.errorButtonIcon,
-                focused && !isPrimary && styles.errorButtonTextFocusedDark,
-              ]}
-            >
-              {icon}
-            </Text>
-          ) : null}
+          <TVPlayerIcon name={icon} color={fgColor} size={17} />
           <Text
             style={[
               styles.errorButtonText,
@@ -335,52 +344,72 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
   const [buffering, setBuffering] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // En-boy görüntü oranı: Varsayılan 16:9 Tam Ekran 'cover'
+  // Ref tabanli zaman/durum izleme: kontroller gizliyken 1 Hz tam agac re-render'ini sifirlar
+  const currentTimeRef = useRef(0);
+  const durationRef = useRef(0);
+  const controlsVisibleRef = useRef(true);
+  const pausedRef = useRef(false);
+  const bufferingRef = useRef(true);
+
+  // En-boy goruntu orani: Varsayilan 16:9 Tam Ekran 'cover'
   const [aspectRatio, setAspectRatio] = useState<AspectRatioMode>('cover');
-  // Video doğal boyutları (SurfaceView layout hesaplaması için)
-  const [videoDimensions, setVideoDimensions] = useState<{ width: number; height: number }>({
+  const [videoDimensions, setVideoDimensions] = useState<{
+    width: number;
+    height: number;
+  }>({
     width: 1920,
     height: 1080,
   });
 
-  // Kontrol paneli görünürlüğü (ilk açılışta açık gelir, 4 sn sonra video oynarken gizlenir)
+  // Kontrol paneli gorunurlugu (acilis + etkilesimde yumusak fade)
   const [controlsVisible, setControlsVisible] = useState(true);
+  const controlsOpacity = useRef(new Animated.Value(1)).current;
   const controlsTimeoutRef = useRef<any>(null);
 
-  // Hızlı HUD bildirim gösterimi (Play, Pause, +10s, -10s vb.)
+  // Hizli HUD bildirim hapı
   const [hudMessage, setHudMessage] = useState<string | null>(null);
   const hudTimeoutRef = useRef<any>(null);
   const hudAnim = useRef(new Animated.Value(0)).current;
 
-  // Siyah-Beyaz Yandan Açılır Menü (Side Drawer) Durumu
+  // Netflix tarzi sag yan cekmece
   const [drawerType, setDrawerType] = useState<DrawerType>(null);
-  const drawerAnim = useRef(new Animated.Value(420)).current;
+  const drawerAnim = useRef(new Animated.Value(DRAWER_WIDTH)).current;
 
-  // Odak yönetimi (Çekmece kapandığında açan butona veya oynatıcıya anında odak dönmesi)
-  const [preferredFocusKey, setPreferredFocusKey] = useState<string>('play');
+  // Odak yonetimi
+  const [preferredFocusKey, setPreferredFocusKey] = useState<ControlId>('play');
   const [focusEpoch, setFocusEpoch] = useState<number>(0);
   const lastOpenedDrawerRef = useRef<DrawerType>(null);
 
-  // Akıllı ve debounced sarma (seek) yönetimi (Hızlı kumanda tıklamalarında tamponun çökmesini ve ses cızırtısını önler)
+  // Odaklanabilir Netflix tarzi ilerleme cubugu (Scrubber) durumu
+  const [scrubberFocused, setScrubberFocused] = useState(false);
+  const scrubberFocusedRef = useRef(false);
+  const [scrubberTag, setScrubberTag] = useState<number | undefined>(undefined);
+  const [scrubDelta, setScrubDelta] = useState<number>(0);
+
+  // Akilli ve 350ms debounced sarma yonetimi (hizlanan adim + basili tutma destegi)
   const pendingSeekTargetRef = useRef<number | null>(null);
   const seekDebounceTimeoutRef = useRef<any>(null);
   const accumulatedSeekDeltaRef = useRef<number>(0);
+  const rapidSeekCountRef = useRef<number>(0);
+  const lastSeekTimeRef = useRef<number>(0);
+  const lastSeekDirRef = useRef<number>(0);
+  const scrubRepeatIntervalRef = useRef<any>(null);
 
-  const controlRefs = {
-    seekBack: useRef<any>(null),
-    play: useRef<any>(null),
-    seekForward: useRef<any>(null),
-    audio: useRef<any>(null),
-    subtitle: useRef<any>(null),
-    aspect: useRef<any>(null),
-    sources: useRef<any>(null),
-    nextEp: useRef<any>(null),
-  };
+  // Sabit kontrol ref nesnesi (render basina yeniden yaratilmaz)
+  const controlRefs = useRef<Record<ControlId, React.RefObject<any>>>({
+    back: React.createRef<any>(),
+    scrubber: React.createRef<any>(),
+    play: React.createRef<any>(),
+    audio: React.createRef<any>(),
+    subtitle: React.createRef<any>(),
+    aspect: React.createRef<any>(),
+    sources: React.createRef<any>(),
+    nextEp: React.createRef<any>(),
+  }).current;
 
   const errorSwitchRef = useRef<any>(null);
   const errorCloseRef = useRef<any>(null);
 
-  // Oynatma hatası oluştuğunda odağı anında ve kesin olarak butonlara aktar
   useEffect(() => {
     if (errorMsg) {
       const timer = setTimeout(() => {
@@ -396,16 +425,16 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     }
   }, [errorMsg, sources.length]);
 
-  // Ses / Dublaj Kanalları
+  // Ses / Dublaj Kanallari (kullanici secmedikce undefined -> ExoPlayer baslangic re-eval yapmaz)
   const [availableAudio, setAvailableAudio] = useState<
     { index: number; title: string; language: string }[]
   >([]);
-  const [selectedAudio, setSelectedAudio] = useState<SelectedTrack>({
-    type: SelectedTrackType.SYSTEM,
-  });
-  const [activeAudioLabel, setActiveAudioLabel] = useState('Ses: Varsayılan');
+  const [selectedAudio, setSelectedAudio] = useState<SelectedTrack | undefined>(
+    undefined
+  );
+  const [activeAudioLabel, setActiveAudioLabel] = useState('Varsayılan Ses');
 
-  // Altyazı Kanalları ve Yerel Gösterim State'leri
+  // Altyazi Kanallari ve Native VTT Motoru (Turkce daima 1. sirada)
   const [availableSubs, setAvailableSubs] = useState<SubtitleItem[]>(() => {
     if (stream.subtitles && stream.subtitles.length > 0) {
       const items: SubtitleItem[] = stream.subtitles.map((s, idx) => {
@@ -435,7 +464,6 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         };
       });
 
-      // Türkçe altyazıları daima en üste al, ardından İngilizce, ardından diğerleri
       items.sort((a, b) => {
         const aIsTr = a.language === 'tr' || a.title.includes('Türkçe');
         const bIsTr = b.language === 'tr' || b.title.includes('Türkçe');
@@ -454,39 +482,83 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     }
     return [];
   });
-  const [selectedSubItem, setSelectedSubItem] = useState<SubtitleItem | null>(null);
-  const [activeSubLabel, setActiveSubLabel] = useState('Altyazı: Kapalı');
+  const [selectedSubItem, setSelectedSubItem] = useState<SubtitleItem | null>(
+    null
+  );
   const [currentCueText, setCurrentCueText] = useState<string | null>(null);
   const activeCuesRef = useRef<SubtitleCue[]>([]);
   const lastCueTextRef = useRef<string | null>(null);
 
   const videoRef = useRef<any>(null);
 
-  // Kontrolleri göster ve video oynuyorsa 4 sn sonra gizle
-  const showControlsTemporarily = useCallback(() => {
-    setControlsVisible(true);
-    if (controlsTimeoutRef.current) {
-      clearTimeout(controlsTimeoutRef.current);
+  const stopScrubRepeat = useCallback(() => {
+    if (scrubRepeatIntervalRef.current) {
+      clearInterval(scrubRepeatIntervalRef.current);
+      scrubRepeatIntervalRef.current = null;
     }
-    // Sadece video oynarken otomatik gizle; duraklatılmışsa kontroller açık kalır
-    if (!paused) {
-      controlsTimeoutRef.current = setTimeout(() => {
-        setControlsVisible(false);
-      }, 4000);
-    }
-  }, [paused]);
-
-  // Sadece ilk açılışta kontrolleri göster ve bileşen kapandığında zamanlayıcıları temizle
-  useEffect(() => {
-    showControlsTemporarily();
-    return () => {
-      if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
-      if (hudTimeoutRef.current) clearTimeout(hudTimeoutRef.current);
-      if (seekDebounceTimeoutRef.current) clearTimeout(seekDebounceTimeoutRef.current);
-    };
   }, []);
 
-  // Hızlı HUD bildirimi göster (Ör: ⏸ Duraklatıldı, ▶ Oynatılıyor)
+  const hideControls = useCallback(() => {
+    stopScrubRepeat();
+    controlsVisibleRef.current = false;
+    scrubberFocusedRef.current = false;
+    setScrubberFocused(false);
+    setScrubDelta(0);
+    if (controlsTimeoutRef.current) {
+      clearTimeout(controlsTimeoutRef.current);
+      controlsTimeoutRef.current = null;
+    }
+    Animated.timing(controlsOpacity, {
+      toValue: 0,
+      duration: 140,
+      useNativeDriver: true,
+    }).start(() => {
+      if (!controlsVisibleRef.current) {
+        setControlsVisible(false);
+      }
+    });
+  }, [controlsOpacity, stopScrubRepeat]);
+
+  const showControlsTemporarily = useCallback(
+    (autoHideMs = 4000) => {
+      controlsVisibleRef.current = true;
+      setCurrentTime(currentTimeRef.current);
+      setControlsVisible(true);
+      Animated.timing(controlsOpacity, {
+        toValue: 1,
+        duration: 160,
+        useNativeDriver: true,
+      }).start();
+
+      if (controlsTimeoutRef.current) {
+        clearTimeout(controlsTimeoutRef.current);
+        controlsTimeoutRef.current = null;
+      }
+      if (!pausedRef.current) {
+        controlsTimeoutRef.current = setTimeout(() => {
+          hideControls();
+        }, autoHideMs);
+      }
+    },
+    [controlsOpacity, hideControls]
+  );
+
+  useEffect(() => {
+    showControlsTemporarily(4000);
+    return () => {
+      stopScrubRepeat();
+      if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
+      if (hudTimeoutRef.current) clearTimeout(hudTimeoutRef.current);
+      if (seekDebounceTimeoutRef.current)
+        clearTimeout(seekDebounceTimeoutRef.current);
+    };
+  }, [showControlsTemporarily, stopScrubRepeat]);
+
+  const handleControlFocusId = useCallback((id: ControlId) => {
+    setPreferredFocusKey(id);
+  }, []);
+
+  // Hizli HUD bildirimi (emojisiz net metin)
   const triggerHud = useCallback(
     (text: string) => {
       if (hudTimeoutRef.current) {
@@ -503,18 +575,17 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
       hudTimeoutRef.current = setTimeout(() => {
         Animated.timing(hudAnim, {
           toValue: 0,
-          duration: 300,
+          duration: 240,
           useNativeDriver: true,
         }).start(() => {
           setHudMessage(null);
           hudTimeoutRef.current = null;
         });
-      }, 1200);
+      }, 1150);
     },
     [hudAnim]
   );
 
-  // Yandan açılır menüyü aç
   const openDrawer = useCallback(
     (type: DrawerType) => {
       lastOpenedDrawerRef.current = type;
@@ -524,58 +595,56 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
       setDrawerType(type);
       Animated.timing(drawerAnim, {
         toValue: 0,
-        duration: 200,
+        duration: 180,
         useNativeDriver: true,
       }).start();
+      controlsVisibleRef.current = true;
       setControlsVisible(true);
+      if (controlsTimeoutRef.current) {
+        clearTimeout(controlsTimeoutRef.current);
+        controlsTimeoutRef.current = null;
+      }
     },
     [drawerAnim]
   );
 
-  // Yandan açılır menüyü kapat ve odağı açan butona anında geri ver
   const closeDrawer = useCallback(() => {
     Animated.timing(drawerAnim, {
-      toValue: 420,
-      duration: 180,
+      toValue: DRAWER_WIDTH,
+      duration: 160,
       useNativeDriver: true,
     }).start(() => {
-      const returnTarget = lastOpenedDrawerRef.current || 'play';
+      const returnTarget: ControlId = lastOpenedDrawerRef.current || 'play';
       setDrawerType(null);
       setPreferredFocusKey(returnTarget);
       setFocusEpoch((prev) => prev + 1);
-      showControlsTemporarily();
+      showControlsTemporarily(4000);
 
       setTimeout(() => {
-        const refObj = (controlRefs as any)[returnTarget] || controlRefs.play;
+        const refObj = controlRefs[returnTarget] || controlRefs.play;
         refObj?.current?.requestTVFocus?.();
         refObj?.current?.focus?.();
       }, 50);
     });
-  }, [drawerAnim, showControlsTemporarily, controlRefs]);
+  }, [controlRefs, drawerAnim, showControlsTemporarily]);
 
-  // Oynat / Duraklat Değiştir (IPTV Davranışı)
   const togglePlayPause = useCallback(() => {
     setPaused((prev) => {
       const next = !prev;
-      triggerHud(next ? '⏸ Duraklatıldı' : '▶ Oynatılıyor');
+      pausedRef.current = next;
+      triggerHud(next ? 'Duraklatıldı' : 'Oynatılıyor');
       if (next) {
-        // Duraklatıldı: Alt çubuğu açık tut, kullanıcı süreyi ve butonları görsün
-        setControlsVisible(true);
         setPreferredFocusKey('play');
         setFocusEpoch((e) => e + 1);
-        if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
+        showControlsTemporarily();
       } else {
-        // Devam ediyor: 3 saniye sonra kontrolleri gizle
-        if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
-        controlsTimeoutRef.current = setTimeout(() => {
-          setControlsVisible(false);
-        }, 3000);
+        showControlsTemporarily(3000);
       }
       return next;
     });
-  }, [triggerHud]);
+  }, [showControlsTemporarily, triggerHud]);
 
-  // Donanımsal Geri Tuşu Yönetimi
+  // Donanimsal Geri Tusu Yonetimi
   useEffect(() => {
     const handleBack = () => {
       if (errorMsg) {
@@ -586,8 +655,8 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         closeDrawer();
         return true;
       }
-      if (controlsVisible) {
-        setControlsVisible(false);
+      if (controlsVisibleRef.current) {
+        hideControls();
         return true;
       }
       onClose();
@@ -596,23 +665,46 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
 
     const sub = BackHandler.addEventListener('hardwareBackPress', handleBack);
     return () => sub.remove();
-  }, [errorMsg, drawerType, controlsVisible, closeDrawer, onClose]);
+  }, [closeDrawer, drawerType, errorMsg, hideControls, onClose]);
 
-  // Akıllı ve debounced sarma (seek) işlemi
+  const getAcceleratedStep = useCallback((dir: 1 | -1) => {
+    const now = Date.now();
+    if (
+      lastSeekDirRef.current === dir &&
+      now - lastSeekTimeRef.current < 850
+    ) {
+      rapidSeekCountRef.current += 1;
+    } else {
+      rapidSeekCountRef.current = 1;
+    }
+    lastSeekDirRef.current = dir;
+    lastSeekTimeRef.current = now;
+    const c = rapidSeekCountRef.current;
+    const magnitude = c >= 10 ? 30 : c >= 5 ? 20 : 10;
+    return dir * magnitude;
+  }, []);
+
+  // Akilli ve 350ms debounced sarma (seek)
   const handleSeek = useCallback(
     (seconds: number) => {
       const baseTime =
         pendingSeekTargetRef.current !== null
           ? pendingSeekTargetRef.current
-          : currentTime;
-      const target = Math.max(0, Math.min(duration, baseTime + seconds));
+          : currentTimeRef.current;
+      const maxDur = durationRef.current;
+      const target =
+        maxDur > 0
+          ? Math.max(0, Math.min(maxDur, baseTime + seconds))
+          : Math.max(0, baseTime + seconds);
       pendingSeekTargetRef.current = target;
       accumulatedSeekDeltaRef.current += seconds;
 
-      // Kullanıcı arayüzünü ve süreyi anında güncelle (sıfır gecikme ile görsel tepki)
-      setCurrentTime(target);
+      currentTimeRef.current = target;
+      if (controlsVisibleRef.current) {
+        setCurrentTime(target);
+        setScrubDelta(accumulatedSeekDeltaRef.current);
+      }
 
-      // Altyazıyı da yeni zamana anında senkronize et
       if (activeCuesRef.current.length > 0) {
         const cue = activeCuesRef.current.find(
           (c) => target >= c.start && target <= c.end
@@ -624,18 +716,13 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         }
       }
 
-      // Birikimli HUD bildirim metni: ör. "+20 sn ⏩", "+30 sn ⏩"
       const totalDelta = accumulatedSeekDeltaRef.current;
-      if (totalDelta > 0) {
-        triggerHud(`+${totalDelta} sn ⏩`);
-      } else if (totalDelta < 0) {
-        triggerHud(`⏪ ${totalDelta} sn`);
+      if (controlsVisibleRef.current) {
+        setScrubDelta(totalDelta);
       }
+      triggerHud(totalDelta > 0 ? `+${totalDelta} sn` : `${totalDelta} sn`);
+      showControlsTemporarily(4500);
 
-      showControlsTemporarily();
-
-      // ExoPlayer'a gidecek seek çağrısını 350ms geciktir (debounce)
-      // Arka arkaya hızlı tıklamalarda tampon defalarca sıfırlanıp ses donanımını çökertmez
       if (seekDebounceTimeoutRef.current) {
         clearTimeout(seekDebounceTimeoutRef.current);
       }
@@ -643,112 +730,187 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         const finalTarget = pendingSeekTargetRef.current;
         pendingSeekTargetRef.current = null;
         accumulatedSeekDeltaRef.current = 0;
+        setScrubDelta(0);
         if (finalTarget !== null) {
           videoRef.current?.seek(finalTarget);
         }
       }, 350);
     },
-    [currentTime, duration, showControlsTemporarily, triggerHud]
+    [showControlsTemporarily, triggerHud]
   );
 
-  // TV Kumandası D-Pad Olayları (Standart IPTV Remote Davranışı)
+  const handleScrubberLayout = useCallback(() => {
+    const tag = findNodeHandle(controlRefs.scrubber.current);
+    if (tag && tag !== scrubberTag) {
+      setScrubberTag(tag);
+    }
+  }, [controlRefs, scrubberTag]);
+
+  const handleScrubberFocus = useCallback(() => {
+    scrubberFocusedRef.current = true;
+    setScrubberFocused(true);
+    setPreferredFocusKey('scrubber');
+    const tag = findNodeHandle(controlRefs.scrubber.current);
+    if (tag) {
+      setScrubberTag(tag);
+    }
+    showControlsTemporarily(4500);
+  }, [controlRefs, showControlsTemporarily]);
+
+  const handleScrubberBlur = useCallback(() => {
+    stopScrubRepeat();
+    scrubberFocusedRef.current = false;
+    setScrubberFocused(false);
+  }, [stopScrubRepeat]);
+
+  const handleScrubberPress = useCallback(() => {
+    if (pendingSeekTargetRef.current !== null) {
+      if (seekDebounceTimeoutRef.current) {
+        clearTimeout(seekDebounceTimeoutRef.current);
+        seekDebounceTimeoutRef.current = null;
+      }
+      const finalTarget = pendingSeekTargetRef.current;
+      pendingSeekTargetRef.current = null;
+      accumulatedSeekDeltaRef.current = 0;
+      setScrubDelta(0);
+      videoRef.current?.seek(finalTarget);
+      showControlsTemporarily(4000);
+      return;
+    }
+    togglePlayPause();
+  }, [showControlsTemporarily, togglePlayPause]);
+
+  // TV Kumandasi D-Pad Olaylari
   const handleTVRemoteEvent = useCallback(
     (evt: any) => {
-      if (evt?.eventKeyAction !== undefined && evt.eventKeyAction !== 0) {
-        return;
-      }
-
-      // HATA EKRANI AÇIKKEN: TV Kumanda D-Pad olaylarını kesinlikle engelleme!
-      // Native TV odak sistemi butonlar ("Diğer Kaynağa Geç" ve "Kapat ve Çık") arasında serbestçe dolaşsın ve OK basabilsin
       if (errorMsg) {
+        stopScrubRepeat();
         return;
       }
 
       const eventType = evt?.eventType;
+      const action = evt?.eventKeyAction;
 
-      // Çekmece açıkken: Sol veya Geri tuşuna basıldığında çekmeceyi kapat
-      if (drawerType) {
-        if (eventType === 'left') {
-          closeDrawer();
-          return;
+      // Basili tutarak hizli sarma (longLeft / longRight)
+      if (
+        (eventType === 'longLeft' || eventType === 'longRight') &&
+        !drawerType &&
+        (!controlsVisibleRef.current || scrubberFocusedRef.current)
+      ) {
+        const dir: 1 | -1 = eventType === 'longRight' ? 1 : -1;
+        if (action === 0) {
+          if (!controlsVisibleRef.current) {
+            setPreferredFocusKey('scrubber');
+            setFocusEpoch((e) => e + 1);
+          }
+          if (!scrubRepeatIntervalRef.current) {
+            handleSeek(dir * 15);
+            scrubRepeatIntervalRef.current = setInterval(() => {
+              handleSeek(dir * 15);
+            }, 160);
+          }
+        } else if (action === 1) {
+          stopScrubRepeat();
         }
         return;
       }
 
-      // Standart IPTV kuralı:
-      // Çekmece açık değilken ve kontroller kapalıyken OK tuşuna basıldığında DOĞRUDAN PLAY / PAUSE yap!
-      if (!controlsVisible) {
-        if (eventType === 'select') {
-          togglePlayPause();
-          return;
+      // Android TV'de useTVEventHandler varsayilan olarak ACTION_UP (1) gonderir;
+      // hem DOWN (0) hem UP (1) gonderen cihazlarda cift tetiklenmeyi onlemek icin yalnizca ACTION_UP (1) veya -1 islenir
+      if (action !== undefined && action !== -1 && action !== 1) {
+        return;
+      }
+
+      stopScrubRepeat();
+
+      if (drawerType) {
+        if (eventType === 'left') {
+          closeDrawer();
         }
+        return;
+      }
+
+      if (!controlsVisibleRef.current) {
+        // Not: 'select' (OK) tusu odakli backgroundFocusCatcher.onPress ile zaten calisir; burada tekrar cagrilmaz
         if (eventType === 'playPause') {
           togglePlayPause();
           return;
         }
-        if (eventType === 'left') {
-          // 10 sn geri sar
-          handleSeek(-10);
-          return;
-        }
-        if (eventType === 'right') {
-          // 10 sn ileri sar
-          handleSeek(10);
+        if (eventType === 'left' || eventType === 'right') {
+          const dir: 1 | -1 = eventType === 'right' ? 1 : -1;
+          setPreferredFocusKey('scrubber');
+          setFocusEpoch((e) => e + 1);
+          handleSeek(getAcceleratedStep(dir));
           return;
         }
         if (eventType === 'up' || eventType === 'down') {
-          showControlsTemporarily();
+          showControlsTemporarily(4000);
           return;
         }
       } else {
-        // Kontroller ekrandayken:
         if (eventType === 'playPause') {
           togglePlayPause();
           return;
         }
-        showControlsTemporarily();
+        if (
+          scrubberFocusedRef.current &&
+          (eventType === 'left' || eventType === 'right')
+        ) {
+          const dir: 1 | -1 = eventType === 'right' ? 1 : -1;
+          handleSeek(getAcceleratedStep(dir));
+          return;
+        }
+        showControlsTemporarily(4000);
       }
     },
     [
-      errorMsg,
-      drawerType,
-      controlsVisible,
       closeDrawer,
-      togglePlayPause,
+      drawerType,
+      errorMsg,
+      getAcceleratedStep,
       handleSeek,
       showControlsTemporarily,
+      stopScrubRepeat,
+      togglePlayPause,
     ]
   );
 
   useTVEventHandler(handleTVRemoteEvent);
 
-  // Video Yüklendiğinde
   const handleLoad = useCallback(
     (data: any) => {
-      setDuration(data.duration || 0);
+      const loadedDuration = data.duration || 0;
+      durationRef.current = loadedDuration;
+      setDuration(loadedDuration);
+      bufferingRef.current = false;
       setBuffering(false);
 
-      // Video doğal boyutlarını algıla ve boyut state'ine ata
-      if (data?.naturalSize && data.naturalSize.width > 0 && data.naturalSize.height > 0) {
+      if (
+        data?.naturalSize &&
+        data.naturalSize.width > 0 &&
+        data.naturalSize.height > 0
+      ) {
         setVideoDimensions({
           width: data.naturalSize.width,
           height: data.naturalSize.height,
         });
       }
+      logEvent('Player', 'load_ok', {
+        title: movieTitle,
+        width: data?.naturalSize?.width,
+        height: data?.naturalSize?.height,
+        duration: Math.round(loadedDuration),
+      });
 
       if (data.audioTracks && Array.isArray(data.audioTracks)) {
         const total = data.audioTracks.length;
         const tracks = data.audioTracks.map((t: any, idx: number) => {
-          let title = t.title || t.name || '';
+          let title = (t.title || t.name || '').trim();
           const lang = (t.language || '').toLowerCase();
+          const isGenericName =
+            !title || /^(ses parçası|track|audio|und)[\s_-]*\d*$/i.test(title);
 
-          // Ses parçası isimlerini kullanıcı dostu Türkçeleştir
-          if (
-            !title ||
-            title.startsWith('Ses Parçası') ||
-            title.startsWith('Track') ||
-            title.startsWith('Audio')
-          ) {
+          if (isGenericName) {
             if (lang.includes('tr') || lang.includes('tur')) {
               title = 'Türkçe Dublaj';
             } else if (lang.includes('en') || lang.includes('eng')) {
@@ -758,7 +920,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
               else if (idx === 1) title = 'Orijinal Ses (İngilizce)';
               else title = `Ses Parçası ${idx + 1}`;
             } else {
-              title = 'Varsayılan Ses (Türkçe / Orijinal)';
+              title = 'Varsayılan Ses';
             }
           }
 
@@ -770,9 +932,6 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         });
         setAvailableAudio(tracks);
 
-        // Öncelikli olarak Türkçe Dublaj ses kanalını etiketle
-        // NOT: Başlangıçta zorla track değiştirmek AudioTrack tamponunu sıfırlayıp cızırtı oluşturur.
-        // ExoPlayer'ın varsayılan seçtiği kanalı bozmadan etiketliyoruz; kullanıcı isterse menüden değiştirebilir.
         const trTrack = tracks.find(
           (t: any) =>
             t.title.includes('Türkçe') ||
@@ -785,7 +944,6 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         }
       }
 
-      // stream.subtitles yoksa ve data.textTracks varsa altyazıları oradan çek
       if (
         (!stream.subtitles || stream.subtitles.length === 0) &&
         data.textTracks &&
@@ -805,12 +963,11 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         setAvailableSubs(loadedTracks);
       }
     },
-    [stream.subtitles]
+    [movieTitle, stream.subtitles]
   );
 
   const handleTextTracks = useCallback(
     (data: any) => {
-      // Eğer stream.subtitles zaten mevcutsa ExoPlayer'ın geçici track verileriyle ezmeyelim
       if (stream.subtitles && stream.subtitles.length > 0) return;
 
       const raw = data?.textTracks;
@@ -829,15 +986,18 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     [stream.subtitles]
   );
 
+  // Yalnizca kontroller acikken UI zamanini guncelle; tam ekran izlemede 0 re-render
   const handleProgress = useCallback((data: any) => {
-    // Sarma (seek) işlemi sürerken ExoPlayer'ın eski zaman bildirimini yok say
     if (pendingSeekTargetRef.current !== null) {
       return;
     }
     const time = data.currentTime;
-    setCurrentTime(time);
+    currentTimeRef.current = time;
 
-    // Altyazı senkronizasyonu: Yalnızca altyazı metni değiştiğinde re-render tetikle
+    if (controlsVisibleRef.current) {
+      setCurrentTime(time);
+    }
+
     if (activeCuesRef.current.length > 0) {
       const cue = activeCuesRef.current.find(
         (c) => time >= c.start && time <= c.end
@@ -853,18 +1013,16 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     }
   }, []);
 
-  // Ses Seçimi
   const handleSelectAudio = useCallback(
     (track: { index: number; title: string; language: string }) => {
       setSelectedAudio({ type: SelectedTrackType.INDEX, value: track.index });
       setActiveAudioLabel(track.title);
       closeDrawer();
-      triggerHud(`🎧 ${track.title}`);
+      triggerHud(track.title);
     },
     [closeDrawer, triggerHud]
   );
 
-  // Altyazı Ağdan İndirip Ayrıştırma (Native Subtitle Engine)
   const loadSubtitles = useCallback(
     async (sub: SubtitleItem) => {
       if (!sub.uri) {
@@ -874,11 +1032,8 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         return;
       }
       try {
-        const subReferer =
-          stream.headers?.Referer ||
-          (stream.streamUrl.includes('mobi')
-            ? 'https://hdfilmcehennemi.mobi/'
-            : 'https://www.hdfilmcehennemi.nl/');
+        const defaultBaseReferer = `${ProviderRegistry.getActiveProvider().baseUrl}/`;
+        const subReferer = stream.headers?.Referer || defaultBaseReferer;
         let res = await fetch(sub.uri, {
           headers: {
             Referer: subReferer,
@@ -886,38 +1041,38 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
           },
         });
-        if (!res.ok) {
-          const altReferer = subReferer.includes('mobi')
-            ? 'https://www.hdfilmcehennemi.nl/'
-            : 'https://hdfilmcehennemi.mobi/';
+        if (!res.ok && subReferer !== defaultBaseReferer) {
           res = await fetch(sub.uri, {
             headers: {
-              Referer: altReferer,
+              Referer: defaultBaseReferer,
               'User-Agent':
                 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             },
           });
         }
-        if (res.ok) {
-          const text = await res.text();
-          const cues = parseVtt(text);
-          activeCuesRef.current = cues;
-          const current = cues.find(
-            (c) => currentTime >= c.start && currentTime <= c.end
-          );
-          if (current) {
-            lastCueTextRef.current = current.text;
-            setCurrentCueText(current.text);
-          }
+        if (!res.ok) {
+          logError('Player', 'subtitle_http_error', undefined, {
+            uri: sub.uri,
+            status: res.status,
+          });
+          return;
         }
+        const text = await res.text();
+        const cues = parseVtt(text);
+        activeCuesRef.current = cues;
+        const now = currentTimeRef.current;
+        const current = cues.find((c) => now >= c.start && now <= c.end);
+        const nextText = current ? current.text : null;
+        lastCueTextRef.current = nextText;
+        setCurrentCueText(nextText);
       } catch (err) {
+        logError('Player', 'subtitle_fetch_error', err, { uri: sub.uri });
         console.warn('Altyazı indirme hatası:', err);
       }
     },
-    [currentTime, stream.headers, stream.streamUrl]
+    [stream.headers]
   );
 
-  // Altyazı Seçimi
   const handleSelectSubtitle = useCallback(
     (sub: SubtitleItem | null) => {
       if (!sub) {
@@ -925,12 +1080,10 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         activeCuesRef.current = [];
         lastCueTextRef.current = null;
         setCurrentCueText(null);
-        setActiveSubLabel('Altyazı: Kapalı');
-        triggerHud('💬 Altyazı Kapatıldı');
+        triggerHud('Altyazı Kapatıldı');
       } else {
         setSelectedSubItem(sub);
-        setActiveSubLabel(sub.title);
-        triggerHud(`💬 ${sub.title}`);
+        triggerHud(sub.title);
         loadSubtitles(sub);
       }
       closeDrawer();
@@ -938,32 +1091,34 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     [closeDrawer, loadSubtitles, triggerHud]
   );
 
-  // Görüntü Oranı Seçimi
   const handleSelectAspectRatio = useCallback(
     (mode: AspectRatioMode) => {
       setAspectRatio(mode);
       closeDrawer();
-      const labels = {
-        cover: '16:9 Tam Ekran (Doldur)',
-        stretch: '16:9 Ekranı Kapla (Uzat)',
-        contain: 'Orijinal Sinemaskop (Sığdır)',
+      const labels: Record<AspectRatioMode, string> = {
+        cover: '16:9 Tam Ekran',
+        zoom: '21:9 Yakınlaştır',
+        stretch: '16:9 Uzat',
+        contain: 'Orijinal Oran',
       };
-      triggerHud(`🔲 ${labels[mode]}`);
+      triggerHud(labels[mode]);
     },
     [closeDrawer, triggerHud]
   );
 
-  const progressRatio = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const progressRatio =
+    duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const remainingTime = Math.max(0, duration - currentTime);
 
-  // HLS veya TXT format tespiti
   const isHls =
+    stream.streamType === 'm3u8' ||
     stream.streamUrl.includes('.m3u8') ||
     stream.streamUrl.includes('.txt') ||
     stream.streamUrl.includes('m3u8') ||
-    stream.streamUrl.includes('/hls/');
+    stream.streamUrl.includes('/hls/') ||
+    stream.streamUrl.includes('/list/');
 
-  // 2GB RAM bütçeli Amlogic TV işlemcisi için optimize tamponlama
-  // backBufferDurationMs: 0 yapılarak BufferPool2.0 bellek şişmesi ve AudioTrack cihaz duraklaması (tık sesi) kesinlikle önlenir
+  // AGENTS.md Bolum 7.2: 2GB RAM TV kutusu icin sabit tampon ayarlari
   const videoBufferConfig = useMemo(
     () => ({
       minBufferMs: 15000,
@@ -975,8 +1130,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     []
   );
 
-  // Video nesnelerini useMemo ile sabitle; menü etkileşimlerinde veya re-render'larda
-  // ExoPlayer'ın tamponu sıfırlamasını ve seste "tık tık cızırtı" oluşmasını kesin olarak önle
+  // AGENTS.md Bolum 7.1: Source nesnesi useMemo ile sabitlenir
   const videoSource = useMemo(
     () => ({
       uri: stream.streamUrl,
@@ -988,30 +1142,86 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
 
   const handleBuffer = useCallback(
     ({ isBuffering }: { isBuffering: boolean }) => {
-      setBuffering(isBuffering);
+      if (bufferingRef.current !== isBuffering) {
+        bufferingRef.current = isBuffering;
+        setBuffering(isBuffering);
+      }
     },
     []
   );
 
-  const handleError = useCallback((e: any) => {
-    console.warn('ExoPlayer error:', e);
-    setErrorMsg('Video akışı oynatılırken bir sorun oluştu.');
-  }, []);
+  const handleError = useCallback(
+    (e: any) => {
+      console.warn('ExoPlayer error:', e);
+      logError(
+        'Player',
+        'exo_error',
+        e?.error?.errorString || e?.error?.errorException || e,
+        {
+          title: movieTitle,
+          episodeTitle,
+          streamUrl: stream.streamUrl,
+          isHls,
+          errorCode: e?.error?.errorCode,
+        }
+      );
+      setErrorMsg('Video akışı oynatılırken bir sorun oluştu.');
+    },
+    [episodeTitle, isHls, movieTitle, stream.streamUrl]
+  );
 
   const handleEnd = useCallback(() => {
     if (hasNextEpisode && onNextEpisode) {
-      triggerHud('⏭ Sonraki Bölüme Geçiliyor...');
+      triggerHud('Sonraki Bölüme Geçiliyor...');
       onNextEpisode();
     } else {
+      pausedRef.current = true;
       setPaused(true);
-      setControlsVisible(true);
+      showControlsTemporarily();
     }
-  }, [hasNextEpisode, onNextEpisode, triggerHud]);
+  }, [hasNextEpisode, onNextEpisode, showControlsTemporarily, triggerHud]);
 
-  // Doğrudan piksel boyutlandırma ile en-boy oranı (SurfaceView / Media3 kısıtlamalarını %100 çözer)
+  // Dogrudan piksel boyutlandirma ile en-boy orani
   const videoStyle = useMemo(() => {
-    // 1. 16:9 Ekranı Kapla (Uzat): 16:9 ekranın tamamına esnetilir, kenarlar kesilmez, sıfır siyah bar
+    const vRatio =
+      videoDimensions.height > 0
+        ? videoDimensions.width / videoDimensions.height
+        : SCREEN_RATIO;
+    const isNative16x9 = Math.abs(vRatio - SCREEN_RATIO) <= 0.03;
+
+    if (aspectRatio === 'zoom') {
+      let targetWidth: number;
+      let targetHeight: number;
+      if (isNative16x9) {
+        targetWidth = Math.round(SCREEN_WIDTH * 1.35);
+        targetHeight = Math.round(SCREEN_HEIGHT * 1.35);
+      } else if (vRatio > SCREEN_RATIO) {
+        targetHeight = Math.round(SCREEN_HEIGHT * 1.15);
+        targetWidth = Math.round(targetHeight * vRatio);
+      } else {
+        targetWidth = Math.round(SCREEN_WIDTH * 1.15);
+        targetHeight = Math.round(targetWidth / vRatio);
+      }
+      return {
+        position: 'absolute' as const,
+        top: -Math.round((targetHeight - SCREEN_HEIGHT) / 2),
+        left: -Math.round((targetWidth - SCREEN_WIDTH) / 2),
+        width: targetWidth,
+        height: targetHeight,
+      };
+    }
+
     if (aspectRatio === 'stretch') {
+      if (isNative16x9) {
+        const targetHeight = Math.round(SCREEN_HEIGHT * 1.35);
+        return {
+          position: 'absolute' as const,
+          top: -Math.round((targetHeight - SCREEN_HEIGHT) / 2),
+          left: 0,
+          width: SCREEN_WIDTH,
+          height: targetHeight,
+        };
+      }
       return {
         position: 'absolute' as const,
         top: 0,
@@ -1021,12 +1231,8 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
       };
     }
 
-    // 2. 16:9 Tam Ekran (Doldur): Siyah barları tamamen yok eder, 16:9 ekrana orantılı olarak tam doldurur
     if (aspectRatio === 'cover') {
-      const vRatio = videoDimensions.width / videoDimensions.height;
       if (vRatio > SCREEN_RATIO + 0.02) {
-        // Geniş ekran sinemaskop video (örn. 2.15:1 veya 2.39:1):
-        // Ekran yüksekliğine tam sığdır, genişliği artır ve yatayda ortala
         const targetWidth = Math.round(SCREEN_HEIGHT * vRatio);
         const horizontalOverflow = Math.round((targetWidth - SCREEN_WIDTH) / 2);
         return {
@@ -1037,7 +1243,6 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
           height: SCREEN_HEIGHT,
         };
       } else if (vRatio < SCREEN_RATIO - 0.02) {
-        // 4:3 video: Ekran genişliğine tam sığdır, yüksekliği artır ve dikeyde ortala
         const targetHeight = Math.round(SCREEN_WIDTH / vRatio);
         const verticalOverflow = Math.round((targetHeight - SCREEN_HEIGHT) / 2);
         return {
@@ -1050,7 +1255,6 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
       }
     }
 
-    // 3. Orijinal Sinemaskop (Sığdır): Orijinal en-boy oranını korur
     return {
       position: 'absolute' as const,
       top: 0,
@@ -1060,19 +1264,30 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
     };
   }, [aspectRatio, videoDimensions]);
 
+  const handleOpenAudio = useCallback(() => openDrawer('audio'), [openDrawer]);
+  const handleOpenSubtitle = useCallback(
+    () => openDrawer('subtitle'),
+    [openDrawer]
+  );
+  const handleOpenAspect = useCallback(() => openDrawer('aspect'), [openDrawer]);
+  const handleOpenSources = useCallback(
+    () => openDrawer('sources'),
+    [openDrawer]
+  );
+
   return (
     <View style={styles.container}>
-      {/* 16:9 Video Motoru Konteynırı */}
+      {/* 16:9 Video Motoru Konteyniri */}
       <View style={styles.videoWrapper} pointerEvents="none">
         <Video
           ref={videoRef}
           source={videoSource}
           style={videoStyle}
           resizeMode={
-            aspectRatio === 'cover'
-              ? 'cover'
-              : aspectRatio === 'stretch'
+            aspectRatio === 'zoom' || aspectRatio === 'stretch'
               ? 'stretch'
+              : aspectRatio === 'cover'
+              ? 'cover'
               : 'contain'
           }
           paused={paused}
@@ -1096,7 +1311,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         />
       </View>
 
-      {/* 100% Güvenilir Yerel Altyazı Gösterimi (Native Subtitle Engine) */}
+      {/* Native Subtitle Engine (Saydam arka plan, 24px, saf siyah 6px golge) */}
       {currentCueText ? (
         <View
           style={[
@@ -1111,7 +1326,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         </View>
       ) : null}
 
-      {/* Arka plan odak ve tıklama yakalayıcı: Kontroller gizliyken TV Kumanda OK tuşu anında Play/Pause yapar */}
+      {/* Arka plan odak yakalayici */}
       <Pressable
         focusable={!drawerType && !errorMsg}
         hasTVPreferredFocus={!controlsVisible && !drawerType && !errorMsg}
@@ -1120,15 +1335,17 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         style={styles.backgroundFocusCatcher}
       />
 
-      {/* Yükleniyor Göstergesi */}
+      {/* Netflix Tarzi Yukleme Gostergesi */}
       {buffering && (
-        <View style={styles.centerLoading}>
-          <ActivityIndicator size="large" color="#FFFFFF" />
-          <Text style={styles.loadingText}>Yükleniyor...</Text>
+        <View style={styles.centerLoading} pointerEvents="none">
+          <View style={styles.loadingBadge}>
+            <ActivityIndicator size="large" color="#E50914" />
+            <Text style={styles.loadingText}>Yükleniyor</Text>
+          </View>
         </View>
       )}
 
-      {/* Hızlı HUD Bildirimi (10s İleri/Geri, Oynat/Duraklat vb.) */}
+      {/* Temiz Translucent HUD Bildirim Hapi */}
       {hudMessage && (
         <Animated.View
           style={[styles.hudOverlay, { opacity: hudAnim }]}
@@ -1138,10 +1355,11 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         </Animated.View>
       )}
 
-      {/* Oynatma Hatası Katmanı */}
+      {/* Oynatma Hatasi Katmani */}
       {errorMsg && (
         <View style={styles.errorOverlay}>
-          <Text style={styles.errorTitle}>⚠ Oynatma Hatası</Text>
+          <View style={styles.errorAccentDot} />
+          <Text style={styles.errorTitle}>Oynatma Hatası</Text>
           <Text style={styles.errorDescription}>{errorMsg}</Text>
           <View style={styles.errorButtonsRow}>
             {sources.length > 1 && (
@@ -1149,10 +1367,10 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
                 buttonRef={errorSwitchRef}
                 title={
                   sources.length === 2
-                    ? `Diğer Kaynağa Geç (${sources[(currentSourceIndex + 1) % sources.length]?.name || 'Kaynak 2'})`
-                    : `Diğer Kaynağa Geç (${(currentSourceIndex + 1) % sources.length + 1}/${sources.length})`
+                    ? `Diğer Kaynak (${sources[(currentSourceIndex + 1) % sources.length]?.name || 'Kaynak 2'})`
+                    : `Diğer Kaynağa Geç (${((currentSourceIndex + 1) % sources.length) + 1}/${sources.length})`
                 }
-                icon="🔄"
+                icon="sources"
                 isPrimary={true}
                 hasPreferredFocus={true}
                 onPress={() => {
@@ -1165,7 +1383,7 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
             <ErrorButton
               buttonRef={errorCloseRef}
               title="Kapat ve Çık"
-              icon="✕"
+              icon="back"
               isPrimary={sources.length <= 1}
               hasPreferredFocus={sources.length <= 1}
               onPress={onClose}
@@ -1174,283 +1392,396 @@ export const TVVideoPlayer: React.FC<TVVideoPlayerProps> = ({
         </View>
       )}
 
-      {/* Siyah-Beyaz IPTV Kontrol Arayüzü (Overlay) */}
+      {/* Netflix / Prime Video Stili Sinematik Kontrol Arayuzu */}
       {controlsVisible && !errorMsg && (
-        <View style={styles.controlsOverlay} pointerEvents="box-none">
-          {/* Üst Bar: Başlık, Kaynak ve Geri */}
-          <View style={styles.topControlBar}>
-            <Pressable
-              focusable={true}
-              android_disableSound={true}
-              onPress={onClose}
-              style={({ focused }) => [
-                styles.backButton,
-                focused && styles.backButtonFocused,
-              ]}
-            >
-              <Text style={styles.backButtonText}>‹ Geri Dön</Text>
-            </Pressable>
-            <Text style={styles.videoTitleText} numberOfLines={1}>
-              {episodeTitle ? `${movieTitle} • ${episodeTitle}` : movieTitle}
-            </Text>
-            <View style={styles.sourceBadge}>
-              <Text style={styles.sourceBadgeText}>
-                {stream.sourceName || `Kaynak ${currentSourceIndex + 1}`}
-              </Text>
-            </View>
-          </View>
-
-          {/* Alt Bar: Scrubber Bar ve Siyah-Beyaz Kontrol Butonları */}
-          <View style={styles.bottomControlBar}>
-            {/* Süre İlerleme Çubuğu */}
-            <View style={styles.progressRow}>
-              <Text style={styles.timeText}>{formatTime(currentTime)}</Text>
-              <View style={styles.progressBarBackground}>
-                <View
-                  style={[
-                    styles.progressBarFilled,
-                    { width: `${progressRatio}%` },
-                  ]}
-                />
-              </View>
-              <Text style={styles.timeText}>{formatTime(duration)}</Text>
-            </View>
-
-            {/* Kontrol Butonları Satırı */}
-            <View style={styles.buttonsRow}>
-              <TVControlButton
-                key={`btn-seek-back-${focusEpoch}`}
-                id="seek-back"
-                buttonRef={controlRefs.seekBack}
-                title="-10s"
-                icon="⏪"
-                hasPreferredFocus={preferredFocusKey === 'seek-back'}
-                onFocusCallback={() => setPreferredFocusKey('seek-back')}
-                onPress={() => handleSeek(-10)}
-              />
-              <TVControlButton
-                key={`btn-play-${focusEpoch}`}
-                id="play"
-                buttonRef={controlRefs.play}
-                title={paused ? 'Oynat' : 'Duraklat'}
-                icon={paused ? '▶' : '⏸'}
-                hasPreferredFocus={preferredFocusKey === 'play'}
-                onFocusCallback={() => setPreferredFocusKey('play')}
-                onPress={togglePlayPause}
-              />
-              <TVControlButton
-                key={`btn-seek-forward-${focusEpoch}`}
-                id="seek-forward"
-                buttonRef={controlRefs.seekForward}
-                title="+10s"
-                icon="⏩"
-                hasPreferredFocus={preferredFocusKey === 'seek-forward'}
-                onFocusCallback={() => setPreferredFocusKey('seek-forward')}
-                onPress={() => handleSeek(10)}
-              />
-
-              {/* Ses / Dublaj Butonu */}
-              <TVControlButton
-                key={`btn-audio-${focusEpoch}`}
-                id="audio"
-                buttonRef={controlRefs.audio}
-                title={activeAudioLabel}
-                icon="🎧"
-                hasPreferredFocus={preferredFocusKey === 'audio'}
-                onFocusCallback={() => setPreferredFocusKey('audio')}
-                onPress={() => openDrawer('audio')}
-              />
-
-              {/* Altyazı Butonu */}
-              <TVControlButton
-                key={`btn-subtitle-${focusEpoch}`}
-                id="subtitle"
-                buttonRef={controlRefs.subtitle}
-                title={activeSubLabel}
-                icon="💬"
-                hasPreferredFocus={preferredFocusKey === 'subtitle'}
-                onFocusCallback={() => setPreferredFocusKey('subtitle')}
-                onPress={() => openDrawer('subtitle')}
-              />
-
-              {/* Görüntü Oranı Butonu (16:9) */}
-              <TVControlButton
-                key={`btn-aspect-${focusEpoch}`}
-                id="aspect"
-                buttonRef={controlRefs.aspect}
-                title={
-                  aspectRatio === 'cover'
-                    ? '16:9 Doldur'
-                    : aspectRatio === 'stretch'
-                    ? '16:9 Uzat'
-                    : '16:9 Sığdır'
-                }
-                icon="🔲"
-                hasPreferredFocus={preferredFocusKey === 'aspect'}
-                onFocusCallback={() => setPreferredFocusKey('aspect')}
-                onPress={() => openDrawer('aspect')}
-              />
-
-              {/* Kaynak Değiştirme Butonu */}
-              {sources.length > 1 && (
-                <TVControlButton
-                  key={`btn-sources-${focusEpoch}`}
-                  id="sources"
-                  buttonRef={controlRefs.sources}
-                  title={`Kaynaklar (${currentSourceIndex + 1}/${sources.length})`}
-                  icon="🔄"
-                  hasPreferredFocus={preferredFocusKey === 'sources'}
-                  onFocusCallback={() => setPreferredFocusKey('sources')}
-                  onPress={() => openDrawer('sources')}
-                />
-              )}
-
-              {/* Sonraki Bölüm Butonu (Diziler İçin) */}
-              {hasNextEpisode && onNextEpisode && (
-                <TVControlButton
-                  key={`btn-next-ep-${focusEpoch}`}
-                  id="nextEp"
-                  buttonRef={controlRefs.nextEp}
-                  title="Sonraki Bölüm"
-                  icon="⏭"
-                  hasPreferredFocus={preferredFocusKey === 'nextEp'}
-                  onFocusCallback={() => setPreferredFocusKey('nextEp')}
-                  onPress={onNextEpisode}
-                />
-              )}
-            </View>
-          </View>
-        </View>
-      )}
-
-      {/* SİYAH-BEYAZ YANDAN AÇILIR MENÜ (RIGHT SIDE DRAWER) */}
-      {drawerType && (
         <Animated.View
-          style={[
-            styles.sideDrawer,
-            { transform: [{ translateX: drawerAnim }] },
-          ]}
+          style={[styles.controlsOverlay, { opacity: controlsOpacity }]}
+          pointerEvents="box-none"
         >
-          {/* Çekmece Başlığı */}
-          <View style={styles.drawerHeader}>
-            <Text style={styles.drawerTitle}>
-              {drawerType === 'audio' && '🎧 SES VE DUBLAJ'}
-              {drawerType === 'subtitle' && '💬 ALTYAZI SEÇENEKLERİ'}
-              {drawerType === 'aspect' && '🔲 GÖRÜNTÜ ORANI'}
-              {drawerType === 'sources' && '🔄 VİDEO KAYNAKLARI'}
-            </Text>
-            <Text style={styles.drawerSubtitle} numberOfLines={1}>
-              {movieTitle}
-            </Text>
+          {/* Ust Kenardan Kenara Yumusak Sinema Scrimi (katmanli, cizgisiz gecis) */}
+          <View style={styles.topScrimWrap} pointerEvents="box-none">
+            <View style={[styles.topScrimLayer, styles.topScrimL5]} pointerEvents="none" />
+            <View style={[styles.topScrimLayer, styles.topScrimL4]} pointerEvents="none" />
+            <View style={[styles.topScrimLayer, styles.topScrimL3]} pointerEvents="none" />
+            <View style={[styles.topScrimLayer, styles.topScrimL2]} pointerEvents="none" />
+            <View style={[styles.topScrimLayer, styles.topScrimL1]} pointerEvents="none" />
+            <View style={styles.topHeaderRow}>
+              <View style={styles.topHeaderLeft}>
+                <Pressable
+                  ref={controlRefs.back}
+                  focusable={true}
+                  android_disableSound={true}
+                  onPress={onClose}
+                  style={({ focused }) => [
+                    styles.backButton,
+                    focused && styles.backButtonFocused,
+                  ]}
+                >
+                  {({ focused }) => (
+                    <>
+                      <TVPlayerIcon
+                        name="back"
+                        color={focused ? '#0B0C10' : '#FFFFFF'}
+                        size={16}
+                      />
+                      <Text
+                        style={[
+                          styles.backButtonText,
+                          focused && styles.backButtonTextFocused,
+                        ]}
+                      >
+                        Geri
+                      </Text>
+                    </>
+                  )}
+                </Pressable>
+                <View style={styles.titleBlock}>
+                  <Text style={styles.videoTitleText} numberOfLines={1}>
+                    {movieTitle}
+                  </Text>
+                  {episodeTitle ? (
+                    <Text style={styles.videoSubtitleText} numberOfLines={1}>
+                      {episodeTitle}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+
+              <View style={styles.topBadgesRight}>
+                <View style={styles.sourceBadge}>
+                  <View style={styles.sourceDot} />
+                  <Text style={styles.sourceBadgeText} numberOfLines={1}>
+                    {stream.sourceName || `Kaynak ${currentSourceIndex + 1}`}
+                  </Text>
+                </View>
+              </View>
+            </View>
           </View>
 
-          {/* Çekmece İçerik Listesi */}
-          <ScrollView
-            style={styles.drawerScrollView}
-            contentContainerStyle={styles.drawerScrollContent}
-            showsVerticalScrollIndicator={true}
-          >
-            {/* 1. Ses / Dublaj Seçenekleri */}
-            {drawerType === 'audio' && (
-              <>
-                {availableAudio.length > 0 ? (
-                  availableAudio.map((track, idx) => (
-                    <DrawerItem
-                      key={`audio-${track.index}`}
-                      title={track.title}
-                      subtitle={track.language ? `Dil: ${track.language.toUpperCase()}` : undefined}
-                      active={activeAudioLabel === track.title}
-                      hasPreferredFocus={idx === 0}
-                      onPress={() => handleSelectAudio(track)}
-                    />
-                  ))
-                ) : (
-                  <View style={styles.drawerEmptyBox}>
-                    <Text style={styles.drawerEmptyText}>
-                      Bu kaynakta tek bir ses kanalı mevcut.
+          {/* Alt Kenardan Kenara Yumusak Sinema Scrimi + Scrubber + Kontroller */}
+          <View style={styles.bottomScrimWrap} pointerEvents="box-none">
+            <View style={[styles.bottomScrimLayer, styles.bottomScrimL5]} pointerEvents="none" />
+            <View style={[styles.bottomScrimLayer, styles.bottomScrimL4]} pointerEvents="none" />
+            <View style={[styles.bottomScrimLayer, styles.bottomScrimL3]} pointerEvents="none" />
+            <View style={[styles.bottomScrimLayer, styles.bottomScrimL2]} pointerEvents="none" />
+            <View style={[styles.bottomScrimLayer, styles.bottomScrimL1]} pointerEvents="none" />
+
+            <View style={styles.bottomContent}>
+              {/* Odaklanabilir Netflix / Prime Video Tarzi Ilerleme Cubugu */}
+              <View style={styles.scrubberSection}>
+                <TVFocusGuideView trapFocusLeft={true} trapFocusRight={true}>
+                  <Pressable
+                    key={`scrubber-${focusEpoch}`}
+                    ref={controlRefs.scrubber}
+                    focusable={true}
+                    hasTVPreferredFocus={preferredFocusKey === 'scrubber'}
+                    android_disableSound={true}
+                    nextFocusLeft={scrubberTag}
+                    nextFocusRight={scrubberTag}
+                    onLayout={handleScrubberLayout}
+                    onFocus={handleScrubberFocus}
+                    onBlur={handleScrubberBlur}
+                    onPress={handleScrubberPress}
+                    style={styles.scrubberPressable}
+                  >
+                    {scrubberFocused ? (
+                      <View
+                        style={[
+                          styles.scrubBubble,
+                          {
+                            left: `${Math.max(8, Math.min(92, progressRatio))}%`,
+                          },
+                        ]}
+                        pointerEvents="none"
+                      >
+                        <Text style={styles.scrubBubbleTime}>
+                          {formatTime(currentTime)}
+                        </Text>
+                        {scrubDelta !== 0 ? (
+                          <Text style={styles.scrubBubbleDelta}>
+                            {scrubDelta > 0
+                              ? `+${scrubDelta} sn`
+                              : `${scrubDelta} sn`}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null}
+
+                    <View
+                      style={[
+                        styles.progressTrack,
+                        scrubberFocused && styles.progressTrackFocused,
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.progressFill,
+                          { width: `${progressRatio}%` },
+                        ]}
+                      />
+                      <View
+                        style={[
+                          styles.progressThumb,
+                          scrubberFocused && styles.progressThumbFocused,
+                          { left: `${progressRatio}%` },
+                        ]}
+                      />
+                    </View>
+                  </Pressable>
+                </TVFocusGuideView>
+
+                <View style={styles.timeMetaRow}>
+                  <Text style={styles.timeElapsed}>{formatTime(currentTime)}</Text>
+                  {scrubberFocused ? (
+                    <Text style={styles.scrubHintText}>
+                      ‹ Sol / Sağ ile ileri-geri sarın ›
                     </Text>
-                  </View>
-                )}
-              </>
-            )}
+                  ) : null}
+                  <Text style={styles.timeRemaining}>
+                    {duration > 0
+                      ? `-${formatTime(remainingTime)}  •  ${formatTime(duration)}`
+                      : '00:00'}
+                  </Text>
+                </View>
+              </View>
 
-            {/* 2. Altyazı Seçenekleri */}
-            {drawerType === 'subtitle' && (
-              <>
-                <DrawerItem
-                  title="Altyazıyı Kapat"
-                  subtitle="Altyazısız izle"
-                  active={!selectedSubItem}
-                  hasPreferredFocus={!selectedSubItem}
-                  onPress={() => handleSelectSubtitle(null)}
-                />
-                {availableSubs.map((sub, idx) => (
-                  <DrawerItem
-                    key={`sub-${sub.index}-${idx}`}
-                    title={sub.title}
-                    subtitle={sub.language ? `Dil: ${sub.language.toUpperCase()}` : undefined}
-                    active={selectedSubItem?.index === sub.index}
-                    hasPreferredFocus={selectedSubItem?.index === sub.index}
-                    onPress={() => handleSelectSubtitle(sub)}
+              {/* Tek Satir (flexWrap: 'nowrap') Monokrom Kontrol Butonlari */}
+              <View style={styles.buttonsRow}>
+                <View style={styles.primaryControlsGroup}>
+                  <TVControlButton
+                    key={`btn-play-${focusEpoch}`}
+                    id="play"
+                    buttonRef={controlRefs.play}
+                    title={paused ? 'Oynat' : 'Duraklat'}
+                    icon={paused ? 'play' : 'pause'}
+                    featured={true}
+                    hasPreferredFocus={preferredFocusKey === 'play'}
+                    onFocusId={handleControlFocusId}
+                    onPress={togglePlayPause}
                   />
-                ))}
-              </>
-            )}
+                </View>
 
-            {/* 3. Görüntü Oranı Seçenekleri */}
-            {drawerType === 'aspect' && (
-              <>
-                <DrawerItem
-                  title="16:9 Tam Ekran (Doldur)"
-                  subtitle="Siyah barları yok eder, ekranı doldurur (Varsayılan)"
-                  active={aspectRatio === 'cover'}
-                  hasPreferredFocus={aspectRatio === 'cover'}
-                  onPress={() => handleSelectAspectRatio('cover')}
-                />
-                <DrawerItem
-                  title="16:9 Ekranı Kapla (Uzat)"
-                  subtitle="Görüntüyü 16:9 ekrana esnetir, kenarları kesmez"
-                  active={aspectRatio === 'stretch'}
-                  hasPreferredFocus={aspectRatio === 'stretch'}
-                  onPress={() => handleSelectAspectRatio('stretch')}
-                />
-                <DrawerItem
-                  title="Orijinal Sinemaskop (Sığdır)"
-                  subtitle="Orijinal sinemaskop oranını korur (Üst ve altta siyah barlar)"
-                  active={aspectRatio === 'contain'}
-                  hasPreferredFocus={aspectRatio === 'contain'}
-                  onPress={() => handleSelectAspectRatio('contain')}
-                />
-              </>
-            )}
-
-            {/* 4. Video Kaynakları Seçenekleri */}
-            {drawerType === 'sources' && (
-              <>
-                {sources.map((src, idx) => (
-                  <DrawerItem
-                    key={src.id || `src-${idx}`}
-                    title={`Kaynak ${idx + 1}`}
-                    subtitle={src.language ? `${src.name} (${src.language.toUpperCase()})` : src.name}
-                    active={idx === currentSourceIndex}
-                    hasPreferredFocus={idx === currentSourceIndex}
-                    onPress={() => {
-                      closeDrawer();
-                      onSwitchSource(src, idx);
-                    }}
+                <View style={styles.secondaryControlsGroup}>
+                  <TVControlButton
+                    key={`btn-audio-${focusEpoch}`}
+                    id="audio"
+                    buttonRef={controlRefs.audio}
+                    title="Ses"
+                    icon="audio"
+                    active={availableAudio.length > 1}
+                    hasPreferredFocus={preferredFocusKey === 'audio'}
+                    onFocusId={handleControlFocusId}
+                    onPress={handleOpenAudio}
                   />
-                ))}
-              </>
-            )}
-          </ScrollView>
-
-          {/* Çekmece Alt Bilgi / Kapatma İpucu */}
-          <View style={styles.drawerFooter}>
-            <Text style={styles.drawerFooterText}>
-              ‹ Kumandadan [Geri] veya [Sol] ile kapatın
-            </Text>
+                  <TVControlButton
+                    key={`btn-subtitle-${focusEpoch}`}
+                    id="subtitle"
+                    buttonRef={controlRefs.subtitle}
+                    title="Altyazı"
+                    icon="subtitle"
+                    active={Boolean(selectedSubItem)}
+                    hasPreferredFocus={preferredFocusKey === 'subtitle'}
+                    onFocusId={handleControlFocusId}
+                    onPress={handleOpenSubtitle}
+                  />
+                  <TVControlButton
+                    key={`btn-aspect-${focusEpoch}`}
+                    id="aspect"
+                    buttonRef={controlRefs.aspect}
+                    title="Ekran"
+                    icon="aspect"
+                    hasPreferredFocus={preferredFocusKey === 'aspect'}
+                    onFocusId={handleControlFocusId}
+                    onPress={handleOpenAspect}
+                  />
+                  {sources.length > 1 && (
+                    <TVControlButton
+                      key={`btn-sources-${focusEpoch}`}
+                      id="sources"
+                      buttonRef={controlRefs.sources}
+                      title={`Kaynak (${currentSourceIndex + 1}/${sources.length})`}
+                      icon="sources"
+                      hasPreferredFocus={preferredFocusKey === 'sources'}
+                      onFocusId={handleControlFocusId}
+                      onPress={handleOpenSources}
+                    />
+                  )}
+                  {hasNextEpisode && onNextEpisode && (
+                    <TVControlButton
+                      key={`btn-next-ep-${focusEpoch}`}
+                      id="nextEp"
+                      buttonRef={controlRefs.nextEp}
+                      title="Sonraki"
+                      icon="nextEpisode"
+                      hasPreferredFocus={preferredFocusKey === 'nextEp'}
+                      onFocusId={handleControlFocusId}
+                      onPress={onNextEpisode}
+                    />
+                  )}
+                </View>
+              </View>
+            </View>
           </View>
         </Animated.View>
+      )}
+
+      {/* Netflix Tarzi Sag Yan Cekmece (#111218) */}
+      {drawerType && (
+        <View style={styles.drawerBackdrop} pointerEvents="box-none">
+          <Animated.View
+            style={[
+              styles.sideDrawer,
+              { transform: [{ translateX: drawerAnim }] },
+            ]}
+          >
+            <View style={styles.drawerHeader}>
+              <View style={styles.drawerTitleRow}>
+                <TVPlayerIcon
+                  name={
+                    drawerType === 'audio'
+                      ? 'audio'
+                      : drawerType === 'subtitle'
+                      ? 'subtitle'
+                      : drawerType === 'aspect'
+                      ? 'aspect'
+                      : 'sources'
+                  }
+                  color="#E50914"
+                  size={20}
+                />
+                <Text style={styles.drawerTitle}>
+                  {drawerType === 'audio' && 'Ses ve Dublaj'}
+                  {drawerType === 'subtitle' && 'Altyazı Seçenekleri'}
+                  {drawerType === 'aspect' && 'Görüntü Oranı'}
+                  {drawerType === 'sources' && 'Video Kaynakları'}
+                </Text>
+              </View>
+              <Text style={styles.drawerSubtitle} numberOfLines={1}>
+                {movieTitle}
+              </Text>
+            </View>
+
+            <ScrollView
+              style={styles.drawerScrollView}
+              contentContainerStyle={styles.drawerScrollContent}
+              showsVerticalScrollIndicator={true}
+            >
+              {drawerType === 'audio' && (
+                <>
+                  {availableAudio.length > 0 ? (
+                    availableAudio.map((track, idx) => (
+                      <DrawerItem
+                        key={`audio-${track.index}`}
+                        title={track.title}
+                        subtitle={
+                          track.language
+                            ? `Dil: ${track.language.toUpperCase()}`
+                            : undefined
+                        }
+                        active={activeAudioLabel === track.title}
+                        hasPreferredFocus={idx === 0}
+                        onPress={() => handleSelectAudio(track)}
+                      />
+                    ))
+                  ) : (
+                    <View style={styles.drawerEmptyBox}>
+                      <Text style={styles.drawerEmptyText}>
+                        Bu kaynakta tek ses kanalı mevcut: {activeAudioLabel}
+                      </Text>
+                    </View>
+                  )}
+                </>
+              )}
+
+              {drawerType === 'subtitle' && (
+                <>
+                  <DrawerItem
+                    title="Altyazı Kapalı"
+                    subtitle="Altyazısız izle"
+                    active={!selectedSubItem}
+                    hasPreferredFocus={!selectedSubItem}
+                    onPress={() => handleSelectSubtitle(null)}
+                  />
+                  {availableSubs.map((sub, idx) => (
+                    <DrawerItem
+                      key={`sub-${sub.index}-${idx}`}
+                      title={sub.title}
+                      subtitle={
+                        sub.language
+                          ? `Dil: ${sub.language.toUpperCase()}`
+                          : undefined
+                      }
+                      active={selectedSubItem?.index === sub.index}
+                      hasPreferredFocus={selectedSubItem?.index === sub.index}
+                      onPress={() => handleSelectSubtitle(sub)}
+                    />
+                  ))}
+                </>
+              )}
+
+              {drawerType === 'aspect' && (
+                <>
+                  <DrawerItem
+                    title="16:9 Tam Ekran (Doldur)"
+                    subtitle="Otomatik tam ekran (Varsayılan)"
+                    active={aspectRatio === 'cover'}
+                    hasPreferredFocus={aspectRatio === 'cover'}
+                    onPress={() => handleSelectAspectRatio('cover')}
+                  />
+                  <DrawerItem
+                    title="Sinemaskop Yakınlaştır (21:9)"
+                    subtitle="Üst/alt siyah barları keserek ekranı doldurur"
+                    active={aspectRatio === 'zoom'}
+                    hasPreferredFocus={aspectRatio === 'zoom'}
+                    onPress={() => handleSelectAspectRatio('zoom')}
+                  />
+                  <DrawerItem
+                    title="16:9 Ekranı Kapla (Uzat)"
+                    subtitle="Yanları kesmeden siyah barları dikey uzatır"
+                    active={aspectRatio === 'stretch'}
+                    hasPreferredFocus={aspectRatio === 'stretch'}
+                    onPress={() => handleSelectAspectRatio('stretch')}
+                  />
+                  <DrawerItem
+                    title="Orijinal (Sığdır)"
+                    subtitle="Orijinal görüntü oranını korur"
+                    active={aspectRatio === 'contain'}
+                    hasPreferredFocus={aspectRatio === 'contain'}
+                    onPress={() => handleSelectAspectRatio('contain')}
+                  />
+                </>
+              )}
+
+              {drawerType === 'sources' && (
+                <>
+                  {sources.map((src, idx) => (
+                    <DrawerItem
+                      key={src.id || `src-${idx}`}
+                      title={`Kaynak ${idx + 1}`}
+                      subtitle={
+                        src.language
+                          ? `${src.name} (${src.language.toUpperCase()})`
+                          : src.name
+                      }
+                      active={idx === currentSourceIndex}
+                      hasPreferredFocus={idx === currentSourceIndex}
+                      onPress={() => {
+                        closeDrawer();
+                        onSwitchSource(src, idx);
+                      }}
+                    />
+                  ))}
+                </>
+              )}
+            </ScrollView>
+
+            <View style={styles.drawerFooter}>
+              <Text style={styles.drawerFooterText}>
+                Kapatmak için kumandadan Sol veya Geri tuşuna basın
+              </Text>
+            </View>
+          </Animated.View>
+        </View>
       )}
     </View>
   );
@@ -1468,9 +1799,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#000000',
     overflow: 'hidden',
   },
-  fullVideo: {
+  backgroundFocusCatcher: {
     ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'transparent',
   },
+  /* YEREL ALTYAZI MOTORU (AGENTS.md 7.4) */
   subtitleContainer: {
     position: 'absolute',
     bottom: 50,
@@ -1499,368 +1832,561 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 2, height: 2 },
     textShadowRadius: 6,
   },
+  /* YUKLENIYOR KATMANI */
   centerLoading: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    backgroundColor: 'rgba(8, 9, 13, 0.45)',
+    zIndex: 15,
+  },
+  loadingBadge: {
+    backgroundColor: 'rgba(17, 18, 24, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.10)',
+    paddingHorizontal: 26,
+    paddingVertical: 18,
+    borderRadius: 14,
+    alignItems: 'center',
   },
   loadingText: {
-    color: '#FFFFFF',
-    marginTop: 12,
-    fontSize: 16,
+    color: '#E5E7EB',
+    marginTop: 10,
+    fontSize: 14,
     fontWeight: '700',
-    letterSpacing: 1,
+    letterSpacing: 0.4,
   },
+  /* HUD BILDIRIM HAPI */
   hudOverlay: {
     position: 'absolute',
-    top: 50,
+    top: 44,
     alignSelf: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.9)',
-    paddingHorizontal: 28,
-    paddingVertical: 14,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
+    backgroundColor: 'rgba(17, 18, 24, 0.88)',
+    paddingHorizontal: 24,
+    paddingVertical: 10,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    zIndex: 40,
   },
   hudText: {
     color: '#FFFFFF',
-    fontSize: 19,
-    fontWeight: '900',
-    letterSpacing: 0.5,
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: 0.3,
   },
-  backgroundFocusCatcher: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'transparent',
-    zIndex: 1,
-  },
+  /* KONTROL KATMANI */
   controlsOverlay: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'space-between',
-    padding: 32,
-    backgroundColor: 'rgba(0, 0, 0, 0.4)',
-    zIndex: 10,
+    zIndex: 30,
   },
-  topControlBar: {
+  /* UST KENARDAN KENARA SINEMA SCRIMI */
+  topScrimWrap: {
+    width: '100%',
+    paddingTop: 26,
+    paddingBottom: 34,
+    paddingHorizontal: 44,
+  },
+  topScrimLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  topScrimL5: {
+    height: 132,
+    backgroundColor: 'rgba(8, 9, 13, 0.14)',
+  },
+  topScrimL4: {
+    height: 108,
+    backgroundColor: 'rgba(8, 9, 13, 0.16)',
+  },
+  topScrimL3: {
+    height: 84,
+    backgroundColor: 'rgba(8, 9, 13, 0.22)',
+  },
+  topScrimL2: {
+    height: 60,
+    backgroundColor: 'rgba(8, 9, 13, 0.26)',
+  },
+  topScrimL1: {
+    height: 36,
+    backgroundColor: 'rgba(8, 9, 13, 0.28)',
+  },
+  topHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: 'rgba(10, 10, 10, 0.92)',
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#262626',
+    gap: 16,
+  },
+  topHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    gap: 16,
   },
   backButton: {
-    backgroundColor: '#222222',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#444444',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    paddingHorizontal: 14,
+    height: 36,
+    borderRadius: 18,
   },
   backButtonFocused: {
     backgroundColor: '#FFFFFF',
-    borderColor: '#FFFFFF',
   },
   backButtonText: {
     color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  backButtonTextFocused: {
+    color: '#0B0C10',
+  },
+  titleBlock: {
+    flex: 1,
+    justifyContent: 'center',
   },
   videoTitleText: {
     color: '#FFFFFF',
-    fontSize: 18,
+    fontSize: 22,
     fontWeight: '800',
-    flex: 1,
-    marginHorizontal: 20,
+    letterSpacing: 0.2,
   },
-  sourceBadge: {
-    backgroundColor: '#222222',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#555555',
-  },
-  sourceBadgeText: {
-    color: '#FFFFFF',
+  videoSubtitleText: {
+    color: '#B8BBC6',
     fontSize: 13,
-    fontWeight: '800',
+    fontWeight: '600',
+    marginTop: 2,
   },
-  bottomControlBar: {
-    backgroundColor: 'rgba(10, 10, 10, 0.94)',
-    padding: 20,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#262626',
-  },
-  progressRow: {
+  topBadgesRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 16,
   },
-  timeText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '700',
-    width: 75,
-    textAlign: 'center',
+  sourceBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    paddingHorizontal: 12,
+    height: 30,
+    borderRadius: 15,
   },
-  progressBarBackground: {
-    flex: 1,
+  sourceDot: {
+    width: 6,
     height: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
     borderRadius: 3,
-    overflow: 'hidden',
-    marginHorizontal: 12,
+    backgroundColor: '#E50914',
   },
-  progressBarFilled: {
-    height: '100%',
-    backgroundColor: '#FFFFFF',
+  sourceBadgeText: {
+    color: '#E5E7EB',
+    fontSize: 12,
+    fontWeight: '700',
+    maxWidth: 160,
   },
-  buttonsRow: {
+  /* ALT KENARDAN KENARA SINEMA SCRIMI */
+  bottomScrimWrap: {
+    width: '100%',
+    paddingTop: 52,
+    paddingBottom: 26,
+    paddingHorizontal: 44,
+  },
+  bottomScrimLayer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  bottomScrimL5: {
+    height: 195,
+    backgroundColor: 'rgba(8, 9, 13, 0.14)',
+  },
+  bottomScrimL4: {
+    height: 162,
+    backgroundColor: 'rgba(8, 9, 13, 0.18)',
+  },
+  bottomScrimL3: {
+    height: 130,
+    backgroundColor: 'rgba(8, 9, 13, 0.24)',
+  },
+  bottomScrimL2: {
+    height: 98,
+    backgroundColor: 'rgba(8, 9, 13, 0.28)',
+  },
+  bottomScrimL1: {
+    height: 68,
+    backgroundColor: 'rgba(8, 9, 13, 0.30)',
+  },
+  bottomContent: {
+    width: '100%',
+  },
+  /* NETFLIX KIRMIZISI ODAKLANABILIR SCRUBBER */
+  scrubberSection: {
+    marginBottom: 12,
+  },
+  scrubberPressable: {
+    width: '100%',
+    paddingTop: 14,
+    paddingBottom: 8,
+    justifyContent: 'center',
+  },
+  scrubBubble: {
+    position: 'absolute',
+    top: -26,
+    transform: [{ translateX: -48 }],
+    minWidth: 96,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 6,
+    backgroundColor: 'rgba(17, 18, 24, 0.94)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    borderRadius: 12,
+    zIndex: 10,
+  },
+  scrubBubbleTime: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  scrubBubbleDelta: {
+    color: '#E50914',
+    fontSize: 12,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  progressTrack: {
+    width: '100%',
+    height: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    borderRadius: 3,
+    justifyContent: 'center',
+  },
+  progressTrackFocused: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: 'rgba(255, 255, 255, 0.34)',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#E50914',
+    borderRadius: 4,
+  },
+  progressThumb: {
+    position: 'absolute',
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: '#E50914',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    marginLeft: -7,
+  },
+  progressThumbFocused: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2.5,
+    marginLeft: -10,
+  },
+  timeMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  timeElapsed: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  scrubHintText: {
+    color: '#B8BBC6',
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.2,
+  },
+  timeRemaining: {
+    color: '#A0A4B2',
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  /* TEK SATIR KONTROL BUTONLARI */
+  buttonsRow: {
+    flexDirection: 'row',
     flexWrap: 'nowrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    width: '100%',
+  },
+  primaryControlsGroup: {
+    flexDirection: 'row',
+    flexWrap: 'nowrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  secondaryControlsGroup: {
+    flexDirection: 'row',
+    flexWrap: 'nowrap',
+    alignItems: 'center',
+    gap: 8,
   },
   controlButtonWrapper: {
-    borderRadius: 8,
+    borderRadius: 20,
   },
   controlButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 8,
-    maxWidth: 160,
+    justifyContent: 'center',
+    gap: 6,
+    height: 38,
+    paddingHorizontal: 13,
+    borderRadius: 19,
   },
   controlButtonNormal: {
-    backgroundColor: '#1E1E1E',
-    borderWidth: 1,
-    borderColor: '#333333',
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+  },
+  controlButtonFeatured: {
+    height: 42,
+    paddingHorizontal: 18,
+    borderRadius: 21,
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
   },
   controlButtonFocused: {
     backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#FFFFFF',
-    elevation: 8,
-  },
-  controlButtonActive: {
-    borderColor: '#888888',
-  },
-  controlButtonIcon: {
-    fontSize: 16,
-    color: '#FFFFFF',
-    marginRight: 8,
   },
   controlButtonText: {
-    fontSize: 14,
-    fontWeight: '800',
     color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  controlButtonTextFeatured: {
+    fontSize: 13.5,
+    fontWeight: '800',
   },
   controlButtonTextFocused: {
-    color: '#000000',
+    color: '#0B0C10',
   },
-  /* SİYAH-BEYAZ YANDAN AÇILIR MENÜ (DRAWER) STİLLERİ */
+  controlActiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#E50914',
+    marginLeft: 2,
+  },
+  controlActiveDotFocused: {
+    backgroundColor: '#E50914',
+  },
+  /* NETFLIX TARZI SAG YAN CEKMECE (#111218) */
+  drawerBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    zIndex: 50,
+  },
   sideDrawer: {
     position: 'absolute',
     top: 0,
-    bottom: 0,
     right: 0,
-    width: 400,
-    backgroundColor: '#0C0C0C',
-    borderLeftWidth: 2,
-    borderLeftColor: '#333333',
-    paddingVertical: 28,
-    paddingHorizontal: 24,
-    zIndex: 10000,
-    elevation: 16,
+    bottom: 0,
+    width: DRAWER_WIDTH,
+    backgroundColor: '#111218',
+    borderLeftWidth: 1,
+    borderLeftColor: 'rgba(255, 255, 255, 0.08)',
+    paddingTop: 28,
+    paddingHorizontal: 22,
+    paddingBottom: 20,
     justifyContent: 'space-between',
   },
   drawerHeader: {
     borderBottomWidth: 1,
-    borderBottomColor: '#222222',
-    paddingBottom: 16,
-    marginBottom: 16,
+    borderBottomColor: 'rgba(255, 255, 255, 0.08)',
+    paddingBottom: 14,
+    marginBottom: 14,
+  },
+  drawerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   drawerTitle: {
-    fontSize: 18,
-    fontWeight: '900',
     color: '#FFFFFF',
-    letterSpacing: 1,
-    marginBottom: 4,
+    fontSize: 19,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
   drawerSubtitle: {
+    color: '#8E929F',
     fontSize: 13,
-    color: '#888888',
     fontWeight: '600',
+    marginTop: 5,
   },
   drawerScrollView: {
     flex: 1,
   },
   drawerScrollContent: {
-    gap: 10,
-    paddingBottom: 16,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
+    gap: 8,
   },
   drawerItemWrapper: {
-    borderRadius: 8,
+    borderRadius: 10,
   },
   drawerItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderRadius: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    overflow: 'hidden',
   },
   drawerItemNormal: {
-    backgroundColor: '#181818',
-    borderWidth: 1,
-    borderColor: '#2A2A2A',
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+  },
+  drawerItemActive: {
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
   },
   drawerItemFocused: {
     backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#FFFFFF',
-    elevation: 10,
+  },
+  drawerActiveAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 8,
+    bottom: 8,
+    width: 3,
+    borderRadius: 2,
+    backgroundColor: '#E50914',
+  },
+  drawerActiveAccentFocused: {
+    backgroundColor: '#E50914',
   },
   drawerItemLeft: {
     flex: 1,
-    marginRight: 10,
+    paddingLeft: 4,
+    paddingRight: 10,
   },
   drawerItemTitle: {
-    fontSize: 15,
-    fontWeight: '800',
     color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '700',
   },
   drawerItemSubtitle: {
+    color: '#9BA0AE',
     fontSize: 12,
-    color: '#888888',
-    marginTop: 2,
-    fontWeight: '500',
+    marginTop: 3,
+    lineHeight: 16,
   },
   drawerItemTextFocused: {
-    color: '#000000',
+    color: '#0B0C10',
   },
   drawerItemSubtitleFocused: {
-    color: '#333333',
+    color: '#3A3E4A',
   },
-  activeBadge: {
-    backgroundColor: '#2A2A2A',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 4,
-  },
-  activeBadgeFocused: {
-    backgroundColor: '#000000',
-  },
-  activeBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-  activeBadgeTextFocused: {
-    color: '#FFFFFF',
+  drawerCheckWrap: {
+    width: 24,
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   drawerEmptyBox: {
-    paddingVertical: 24,
+    paddingVertical: 28,
+    paddingHorizontal: 12,
     alignItems: 'center',
   },
   drawerEmptyText: {
-    color: '#777777',
+    color: '#9BA0AE',
     fontSize: 14,
     textAlign: 'center',
+    lineHeight: 20,
   },
   drawerFooter: {
     borderTopWidth: 1,
-    borderTopColor: '#222222',
-    paddingTop: 14,
+    borderTopColor: 'rgba(255, 255, 255, 0.08)',
+    paddingTop: 12,
     alignItems: 'center',
   },
   drawerFooterText: {
-    fontSize: 12,
-    color: '#666666',
-    fontWeight: '700',
+    fontSize: 11.5,
+    color: '#767B88',
+    fontWeight: '600',
   },
   /* HATA KATMANI */
   errorOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.95)',
+    backgroundColor: 'rgba(13, 14, 18, 0.96)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 32,
     zIndex: 99999,
-    elevation: 24,
+  },
+  errorAccentDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#E50914',
+    marginBottom: 14,
   },
   errorTitle: {
     color: '#FFFFFF',
-    fontSize: 26,
-    fontWeight: '900',
-    marginBottom: 12,
-    letterSpacing: 0.5,
+    fontSize: 25,
+    fontWeight: '800',
+    marginBottom: 10,
+    letterSpacing: 0.3,
   },
   errorDescription: {
-    color: '#CCCCCC',
-    fontSize: 16,
+    color: '#B8BBC6',
+    fontSize: 15,
     marginBottom: 28,
     textAlign: 'center',
-    maxWidth: 500,
-    lineHeight: 24,
+    maxWidth: 480,
+    lineHeight: 22,
   },
   errorButtonsRow: {
     flexDirection: 'row',
-    gap: 18,
+    gap: 16,
     alignItems: 'center',
   },
   errorButtonWrapper: {
-    borderRadius: 8,
+    borderRadius: 22,
   },
   errorButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 8,
     paddingHorizontal: 22,
-    paddingVertical: 13,
-    borderRadius: 8,
+    height: 44,
+    borderRadius: 22,
     minWidth: 170,
   },
   errorButtonPrimary: {
-    backgroundColor: '#1E1E1E',
-    borderWidth: 1.5,
-    borderColor: '#444444',
+    backgroundColor: 'rgba(229, 9, 20, 0.85)',
   },
   errorButtonPrimaryFocused: {
     backgroundColor: '#E50914',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-    elevation: 12,
   },
   errorButtonSecondary: {
-    backgroundColor: '#1E1E1E',
-    borderWidth: 1.5,
-    borderColor: '#333333',
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
   },
   errorButtonSecondaryFocused: {
     backgroundColor: '#FFFFFF',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-    elevation: 12,
-  },
-  errorButtonIcon: {
-    fontSize: 16,
-    color: '#FFFFFF',
-    marginRight: 8,
   },
   errorButtonText: {
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '800',
     color: '#FFFFFF',
   },
   errorButtonTextFocusedDark: {
-    color: '#000000',
+    color: '#0B0C10',
   },
 });

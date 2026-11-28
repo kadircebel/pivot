@@ -7,9 +7,9 @@ import {
   Image,
   ImageBackground,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
+  TVFocusGuideView,
   View,
 } from 'react-native';
 import {
@@ -19,172 +19,267 @@ import {
   VideoSourceOption,
 } from '../core/interfaces/IMovieSourceProvider';
 import { ProviderRegistry } from '../providers/ProviderRegistry';
+import { StreamResolverBridge } from '../components/StreamResolverBridge';
+import { TVPlayerIcon } from '../components/TVPlayerIcons';
+import { TVVideoPlayer } from '../components/TVVideoPlayer';
+import { logError, logEvent } from '../services/appLogger';
+import { ExtractedStream, extractDirectStream } from '../services/streamExtractor';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
-import { StreamResolverBridge } from '../components/StreamResolverBridge';
-import { TVVideoPlayer } from '../components/TVVideoPlayer';
-import { ExtractedStream, extractDirectStream } from '../services/streamExtractor';
 
-const IMAGE_HEADERS = {
-  'Referer': 'https://www.hdfilmcehennemi.nl/',
-  'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-};
+const EPISODE_ROW_HEIGHT = 84; // 76 height + 8 marginBottom
+const SEASON_ROW_HEIGHT = 54; // 48 height + 6 marginBottom
 
 interface SeriesDetailScreenProps {
   series: MediaItem;
   onBack: () => void;
 }
 
-interface SeasonTabButtonProps {
+interface SeasonRailItemProps {
   season: SeasonItem;
+  index: number;
   isActive: boolean;
-  hasPreferredFocus: boolean;
   disabled?: boolean;
   onPress: (seasonNumber: number) => void;
-  onFocus?: () => void;
+  onFocusSeason: (seasonNumber: number, index: number) => void;
 }
 
-const SeasonTabButton: React.FC<SeasonTabButtonProps> = React.memo(
-  ({ season, isActive, hasPreferredFocus, disabled = false, onPress, onFocus }) => {
+/**
+ * Cok sezonlu dizilerde sol dikey sezon secici ogesi
+ */
+const SeasonRailItem: React.FC<SeasonRailItemProps> = React.memo(
+  ({ season, index, isActive, disabled = false, onPress, onFocusSeason }) => {
     const [focused, setFocused] = useState(false);
-    const scaleAnim = useRef(new Animated.Value(1)).current;
 
     const handleFocus = useCallback(() => {
       setFocused(true);
-      Animated.timing(scaleAnim, {
-        toValue: 1.08,
-        duration: 120,
-        useNativeDriver: true,
-      }).start();
-      onFocus?.();
-    }, [scaleAnim, onFocus]);
+      onFocusSeason(season.seasonNumber, index);
+    }, [index, onFocusSeason, season.seasonNumber]);
 
     const handleBlur = useCallback(() => {
       setFocused(false);
-      Animated.timing(scaleAnim, {
-        toValue: 1.0,
-        duration: 120,
-        useNativeDriver: true,
-      }).start();
-    }, [scaleAnim]);
+    }, []);
+
+    const handlePress = useCallback(() => {
+      onPress(season.seasonNumber);
+    }, [onPress, season.seasonNumber]);
 
     return (
       <Pressable
         focusable={!disabled}
-        hasTVPreferredFocus={!disabled && hasPreferredFocus}
+        android_disableSound={true}
         onFocus={handleFocus}
         onBlur={handleBlur}
-        onPress={() => onPress(season.seasonNumber)}
-        style={styles.seasonTabPressable}
+        onPress={handlePress}
+        style={[
+          styles.seasonRailItem,
+          isActive && !focused && styles.seasonRailItemActive,
+          focused && styles.seasonRailItemFocused,
+        ]}
       >
-        <Animated.View
+        {isActive ? (
+          <View
+            style={[
+              styles.seasonActiveStrip,
+              focused && styles.seasonActiveStripFocused,
+            ]}
+          />
+        ) : null}
+        <Text
           style={[
-            styles.seasonTabButton,
-            isActive && styles.seasonTabButtonActive,
-            focused && styles.seasonTabButtonFocused,
-            { transform: [{ scale: scaleAnim }] },
+            styles.seasonRailTitle,
+            isActive && !focused && styles.seasonRailTitleActive,
+            focused && styles.seasonRailTitleFocused,
+          ]}
+          numberOfLines={1}
+        >
+          {season.title}
+        </Text>
+        <Text
+          style={[
+            styles.seasonRailCount,
+            focused && styles.seasonRailCountFocused,
           ]}
         >
-          <Text
-            style={[
-              styles.seasonTabText,
-              isActive && styles.seasonTabTextActive,
-              focused && styles.seasonTabTextFocused,
-            ]}
-          >
-            {season.title}
-          </Text>
-        </Animated.View>
+          {season.episodes.length}
+        </Text>
       </Pressable>
     );
   }
 );
 
-interface EpisodeCardProps {
+interface EpisodeRowProps {
   episode: EpisodeItem;
   index: number;
+  backdropUri: string;
+  imageHeaders: Record<string, string>;
   hasPreferredFocus: boolean;
   disabled?: boolean;
+  buttonRef?: React.Ref<any>;
   onPress: (episode: EpisodeItem) => void;
-  onFocus?: (index: number) => void;
+  onFocusIndex: (index: number) => void;
 }
 
-const EpisodeCard: React.FC<EpisodeCardProps> = React.memo(
-  ({ episode, index, hasPreferredFocus, disabled = false, onPress, onFocus }) => {
+/**
+ * Netflix / Prime Video stili yatay bolum satiri (cercevesiz, soft-focus, sifir tasma)
+ */
+const EpisodeRow: React.FC<EpisodeRowProps> = React.memo(
+  ({
+    episode,
+    index,
+    backdropUri,
+    imageHeaders,
+    hasPreferredFocus,
+    disabled = false,
+    buttonRef,
+    onPress,
+    onFocusIndex,
+  }) => {
     const [focused, setFocused] = useState(false);
-    const scaleAnim = useRef(new Animated.Value(1)).current;
+    const playScaleAnim = useRef(new Animated.Value(1)).current;
 
     const handleFocus = useCallback(() => {
       setFocused(true);
-      Animated.timing(scaleAnim, {
-        toValue: 1.05,
-        duration: 120,
+      Animated.timing(playScaleAnim, {
+        toValue: 1.08,
+        duration: 110,
         useNativeDriver: true,
       }).start();
-      onFocus?.(index);
-    }, [scaleAnim, onFocus, index]);
+      onFocusIndex(index);
+    }, [index, onFocusIndex, playScaleAnim]);
 
     const handleBlur = useCallback(() => {
       setFocused(false);
-      Animated.timing(scaleAnim, {
+      Animated.timing(playScaleAnim, {
         toValue: 1.0,
-        duration: 120,
+        duration: 110,
         useNativeDriver: true,
       }).start();
-    }, [scaleAnim]);
+    }, [playScaleAnim]);
+
+    const handlePress = useCallback(() => {
+      onPress(episode);
+    }, [episode, onPress]);
 
     const displayTitle = useMemo(() => {
       if (!episode.title) return `${episode.episodeNumber}. Bölüm`;
-      // "1. Sezon 1. Bölüm" veya "1. Sezon - 1. Bölüm" formatındaki sezon kısmını kaldırıp sadece "1. Bölüm" yap
       const cleaned = episode.title
         .replace(/^\s*\d+\.\s*Sezon\s*[-–—:]*\s*/i, '')
         .trim();
       return cleaned || `${episode.episodeNumber}. Bölüm`;
-    }, [episode.title, episode.episodeNumber]);
+    }, [episode.episodeNumber, episode.title]);
+
+    const episodeNumText = useMemo(
+      () => String(episode.episodeNumber || index + 1).padStart(2, '0'),
+      [episode.episodeNumber, index]
+    );
 
     return (
       <Pressable
+        ref={buttonRef}
         focusable={!disabled}
         hasTVPreferredFocus={!disabled && hasPreferredFocus}
+        android_disableSound={true}
         onFocus={handleFocus}
         onBlur={handleBlur}
-        onPress={() => onPress(episode)}
-        style={styles.episodePressable}
+        onPress={handlePress}
+        style={styles.episodeRowPressable}
       >
-        <Animated.View
+        <View
           style={[
-            styles.episodeCard,
-            focused ? styles.episodeCardFocused : styles.episodeCardNormal,
-            { transform: [{ scale: scaleAnim }] },
+            styles.episodeRowCard,
+            focused ? styles.episodeRowCardFocused : styles.episodeRowCardNormal,
           ]}
         >
-          <View style={styles.episodeCardHeader}>
-            <Text style={[styles.episodeTitle, focused && styles.episodeTextFocused]} numberOfLines={1}>
-              {displayTitle}
-            </Text>
-          </View>
+          {focused ? <View style={styles.episodeActiveStrip} /> : null}
 
-          <View style={styles.episodeCardFooter}>
-            <Text style={[styles.episodeDate, focused && styles.episodeDateFocused]}>
-              {episode.episodeDate || `Bölüm ${episode.episodeNumber}`}
-            </Text>
+          {/* Bolum Sira Numarasi */}
+          <Text
+            style={[
+              styles.episodeIndexText,
+              focused && styles.episodeIndexTextFocused,
+            ]}
+          >
+            {episodeNumText}
+          </Text>
 
-            <View style={styles.episodeBadgeRow}>
-              {episode.isDubbed ? (
-                <View style={[styles.miniBadge, focused && styles.miniBadgeFocused]}>
-                  <Text style={styles.miniBadgeIcon}>🇹🇷</Text>
-                </View>
-              ) : null}
-              {episode.hasSubtitles ? (
-                <View style={[styles.miniBadge, focused && styles.miniBadgeFocused]}>
-                  <Text style={[styles.miniBadgeText, focused && styles.miniBadgeTextFocused]}>CC</Text>
-                </View>
-              ) : null}
+          {/* 16:9 Genis Onizleme Karesi + Play Dairesi */}
+          <View style={styles.episodeThumbWrap}>
+            {backdropUri ? (
+              <Image
+                source={{ uri: backdropUri, headers: imageHeaders }}
+                style={styles.episodeThumbImage}
+                resizeMode="cover"
+                resizeMethod="resize"
+                fadeDuration={0}
+              />
+            ) : null}
+            <View style={styles.episodeThumbScrim}>
+              <Animated.View
+                style={[
+                  styles.episodePlayCircle,
+                  focused && styles.episodePlayCircleFocused,
+                  { transform: [{ scale: playScaleAnim }] },
+                ]}
+              >
+                <TVPlayerIcon name="play" color="#FFFFFF" size={14} />
+              </Animated.View>
             </View>
           </View>
-        </Animated.View>
+
+          {/* Orta Bilgi (Baslik ve Alt Meta) */}
+          <View style={styles.episodeInfoCol}>
+            <Text
+              style={[
+                styles.episodeRowTitle,
+                focused && styles.episodeRowTitleFocused,
+              ]}
+              numberOfLines={1}
+            >
+              {displayTitle}
+            </Text>
+            <Text
+              style={[
+                styles.episodeRowMeta,
+                focused && styles.episodeRowMetaFocused,
+              ]}
+              numberOfLines={1}
+            >
+              {episode.episodeDate
+                ? episode.episodeDate
+                : `${episode.seasonNumber}. Sezon • ${episode.episodeNumber}. Bölüm`}
+            </Text>
+          </View>
+
+          {/* Sag Rozetler & Izle Etiketi */}
+          <View style={styles.episodeRightCol}>
+            {episode.isDubbed ? (
+              <View
+                style={[
+                  styles.langBadgeDub,
+                  focused && styles.langBadgeDubFocused,
+                ]}
+              >
+                <Text style={styles.langBadgeText}>TR Dublaj</Text>
+              </View>
+            ) : null}
+            {episode.hasSubtitles ? (
+              <View
+                style={[
+                  styles.langBadgeSub,
+                  focused && styles.langBadgeSubFocused,
+                ]}
+              >
+                <Text style={styles.langBadgeText}>CC</Text>
+              </View>
+            ) : null}
+            {focused ? (
+              <View style={styles.watchPill}>
+                <Text style={styles.watchPillText}>İzle</Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
       </Pressable>
     );
   }
@@ -197,8 +292,9 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
   const [detail, setDetail] = useState<MediaDetail | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeSeasonNumber, setActiveSeasonNumber] = useState<number>(1);
+  const [preferEpisodeFocus, setPreferEpisodeFocus] = useState<boolean>(true);
 
-  // Bölüm Çözümleme ve Oynatıcı Durumları
+  // Bolum Cozumleme ve Oynatici Durumlari
   const [resolvingEpisode, setResolvingEpisode] = useState<{
     episode: EpisodeItem;
     embedUrl: string;
@@ -206,31 +302,17 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
   } | null>(null);
   const [resolvingError, setResolvingError] = useState<string | null>(null);
 
-  // Aktif Native Video Akışı
+  // Aktif Native Video Akisi
   const [activeStream, setActiveStream] = useState<ExtractedStream | null>(null);
   const [activeEpisode, setActiveEpisode] = useState<EpisodeItem | null>(null);
   const [episodeSources, setEpisodeSources] = useState<VideoSourceOption[]>([]);
   const [currentSourceIndex, setCurrentSourceIndex] = useState<number>(0);
 
-  // Önbellek: Çözümlenen bölüm akışları
+  // Onbellek: Cozumlenen bolum akislari
   const streamCacheRef = useRef<Record<string, ExtractedStream>>({});
-  const scrollViewRef = useRef<ScrollView>(null);
-
-  // TV D-pad Odak Değiştiğinde Ekranı Pürüzsüz Hizala
-  const handleSeasonFocus = useCallback(() => {
-    // Sezon sekmesindeyken tepeyi (y=0) göster; afiş, başlık ve ilk satır kesilmesin
-    scrollViewRef.current?.scrollTo({ y: 0, animated: true });
-  }, []);
-
-  const handleEpisodeFocus = useCallback((index: number) => {
-    const rowIndex = Math.floor(index / 3);
-    // Odaklanan bölüm kartını daima ekranın ferah üst-orta kısmına çek (altta asla yarım kalmaz)
-    scrollViewRef.current?.scrollTo({ y: 140 + rowIndex * 110, animated: true });
-  }, []);
-
-  const handleTopNavFocus = useCallback(() => {
-    scrollViewRef.current?.scrollTo({ y: 0, animated: true });
-  }, []);
+  const episodesListRef = useRef<FlatList<EpisodeItem>>(null);
+  const seasonListRef = useRef<FlatList<SeasonItem>>(null);
+  const episode0Ref = useRef<any>(null);
 
   const [posterUri, setPosterUri] = useState<string>(series.posterUrl);
   const [backdropUri, setBackdropUri] = useState<string>(
@@ -239,10 +321,25 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
 
   const provider = ProviderRegistry.getActiveProvider();
 
-  // Dizi Detaylarını Çek
+  const imageHeaders = useMemo(
+    () => ({
+      Referer: `${provider.baseUrl}/`,
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+    }),
+    [provider.baseUrl]
+  );
+
+  // Dizi Detaylarini Cek
   useEffect(() => {
     let isMounted = true;
     const fetchDetails = async () => {
+      logEvent('SeriesDetail', 'open', {
+        provider: provider.id,
+        title: series.title,
+        url: series.detailUrl,
+      });
       setLoading(true);
       try {
         const res = await provider.getDetails(series.detailUrl);
@@ -255,6 +352,7 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
           }
         }
       } catch (err) {
+        logError('SeriesDetail', 'fetch_error', err, { url: series.detailUrl });
         console.warn('SeriesDetailScreen fetch error:', err);
       } finally {
         if (isMounted) setLoading(false);
@@ -265,9 +363,9 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [provider, series.detailUrl]);
+  }, [provider, series.detailUrl, series.title]);
 
-  // Donanımsal TV Kumandası Geri Tuşu Yönetimi
+  // Donanimsal TV Kumandasi Geri Tusu Yonetimi
   useEffect(() => {
     const handleHardwareBack = () => {
       if (activeStream) {
@@ -295,17 +393,58 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
     return () => subscription.remove();
   }, [activeStream, resolvingEpisode, resolvingError, onBack]);
 
+  const seasonsList = detail?.seasons || [];
+  const hasMultipleSeasons = seasonsList.length > 1;
+
   // Aktif Sezon Nesnesi
   const currentSeason = useMemo(() => {
-    if (!detail?.seasons) return null;
+    if (!seasonsList || seasonsList.length === 0) return null;
     return (
-      detail.seasons.find((s) => s.seasonNumber === activeSeasonNumber) ||
-      detail.seasons[0] ||
+      seasonsList.find((s) => s.seasonNumber === activeSeasonNumber) ||
+      seasonsList[0] ||
       null
     );
-  }, [detail?.seasons, activeSeasonNumber]);
+  }, [seasonsList, activeSeasonNumber]);
 
-  // Sonraki Bölümü Hesapla (Otomatik Geçiş İçin)
+  const episodes = currentSeason?.episodes || [];
+
+  // Sol sezon rayinda gezerken sagdaki bolum listesini canli guncelle (odagi calismadan)
+  const handleSeasonFocus = useCallback((seasonNumber: number, index: number) => {
+    setPreferEpisodeFocus(false);
+    setActiveSeasonNumber((prev) => {
+      if (prev !== seasonNumber) {
+        episodesListRef.current?.scrollToOffset({ offset: 0, animated: false });
+      }
+      return seasonNumber;
+    });
+    const targetOffset = Math.max(0, (index - 1) * SEASON_ROW_HEIGHT);
+    seasonListRef.current?.scrollToOffset({
+      offset: targetOffset,
+      animated: true,
+    });
+  }, []);
+
+  // Sezon secilince (OK) odagi dogrudan o sezonun 1. bolumune aktar
+  const handleSeasonPress = useCallback((seasonNumber: number) => {
+    setActiveSeasonNumber(seasonNumber);
+    episodesListRef.current?.scrollToOffset({ offset: 0, animated: false });
+    setTimeout(() => {
+      episode0Ref.current?.requestTVFocus?.();
+      episode0Ref.current?.focus?.();
+    }, 60);
+  }, []);
+
+  // Bolum satirinda asagi/yukari inerken secili satiri ferah orta-ust alana hizala
+  const handleEpisodeFocus = useCallback((index: number) => {
+    setPreferEpisodeFocus(true);
+    const targetOffset = Math.max(0, (index - 1) * EPISODE_ROW_HEIGHT);
+    episodesListRef.current?.scrollToOffset({
+      offset: targetOffset,
+      animated: true,
+    });
+  }, []);
+
+  // Sonraki Bolumu Hesapla (Otomatik Gecis Icin)
   const getNextEpisode = useCallback(
     (currentEp: EpisodeItem): EpisodeItem | null => {
       if (!detail?.seasons) return null;
@@ -315,7 +454,6 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
       );
       if (!season) return null;
 
-      // Aynı sezondaki bir sonraki bölüm
       const epIndex = season.episodes.findIndex(
         (e) => e.episodeNumber === currentEp.episodeNumber
       );
@@ -323,7 +461,6 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
         return season.episodes[epIndex + 1];
       }
 
-      // Sezonun son bölümüyse: bir sonraki sezonun 1. bölümü
       const seasonIndex = detail.seasons.findIndex(
         (s) => s.seasonNumber === currentEp.seasonNumber
       );
@@ -339,21 +476,19 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
     [detail?.seasons]
   );
 
-  // Bir Bölüme Tıklandığında Oynatıcıyı Başlat
+  // Bir Bolume Tiklandiginda Oynaticiyi Baslat
   const handleSelectEpisode = useCallback(
     async (episode: EpisodeItem) => {
       setResolvingError(null);
       setActiveEpisode(episode);
 
       const cacheKey = `${episode.detailUrl}_src_0`;
-      // Daha önce çözümlenmişse önbellekten 0 ms anında aç
       if (streamCacheRef.current[cacheKey]) {
         setActiveStream(streamCacheRef.current[cacheKey]);
         return;
       }
 
       try {
-        // Bölüm sayfasından video kaynaklarını çek
         const epDetail = await provider.getDetails(episode.detailUrl);
         const sources = epDetail?.sources || [];
         setEpisodeSources(sources);
@@ -370,7 +505,6 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
           finalUrl = await provider.resolveVideoUrl(primarySource, episode.detailUrl);
         }
 
-        // Hızlı doğrudan çözücü
         const directResult = await extractDirectStream(
           finalUrl,
           episode.detailUrl,
@@ -382,13 +516,15 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
           return;
         }
 
-        // Doğrudan çözülemediyse StreamResolverBridge (WebView) ile çöz
         setResolvingEpisode({
           episode,
           embedUrl: finalUrl,
           sources,
         });
       } catch (err) {
+        logError('SeriesDetail', 'episode_resolve_error', err, {
+          url: episode.detailUrl,
+        });
         console.warn('handleSelectEpisode error:', err);
         setResolvingError('Bölüm yüklenirken bir hata oluştu.');
       }
@@ -396,7 +532,6 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
     [provider]
   );
 
-  // Bölüm İçi Kaynak Değiştirme (ExoPlayer hatasında veya menüden diğer kaynağa geçildiğinde)
   const handleSwitchEpisodeSource = useCallback(
     async (source: VideoSourceOption, index: number) => {
       if (!activeEpisode) return;
@@ -444,7 +579,6 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
     [activeEpisode, provider, episodeSources]
   );
 
-  // StreamResolverBridge akışı başarıyla çözdüğünde
   const handleStreamResolved = useCallback(
     (stream: ExtractedStream) => {
       if (resolvingEpisode) {
@@ -458,23 +592,80 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
     [resolvingEpisode, currentSourceIndex]
   );
 
-  // StreamResolverBridge hata aldığında
-  const handleStreamError = useCallback((errorMsg: string) => {
-    setResolvingEpisode(null);
-    setResolvingError(errorMsg);
-  }, []);
+  const handleStreamError = useCallback(
+    (errorMsg: string) => {
+      logError('SeriesDetail', 'stream_error', errorMsg, { url: series.detailUrl });
+      setResolvingEpisode(null);
+      setResolvingError(errorMsg);
+    },
+    [series.detailUrl]
+  );
 
   const nextEpisode = activeEpisode ? getNextEpisode(activeEpisode) : null;
   const isPlayerBusy = !!activeStream || !!resolvingEpisode || !!resolvingError;
 
+  const yearValue = detail?.year || series.year;
+  const imdbValue = detail?.imdbRating || series.imdbRating;
+  const genresText =
+    detail?.genres && detail.genres.length > 0
+      ? detail.genres.slice(0, 3).join(' • ')
+      : '';
+
+  const renderSeasonItem = useCallback(
+    ({ item, index }: { item: SeasonItem; index: number }) => (
+      <SeasonRailItem
+        season={item}
+        index={index}
+        isActive={item.seasonNumber === activeSeasonNumber}
+        disabled={isPlayerBusy}
+        onPress={handleSeasonPress}
+        onFocusSeason={handleSeasonFocus}
+      />
+    ),
+    [activeSeasonNumber, handleSeasonFocus, handleSeasonPress, isPlayerBusy]
+  );
+
+  const seasonKeyExtractor = useCallback(
+    (item: SeasonItem) => `season-${item.seasonNumber}`,
+    []
+  );
+
+  const renderEpisodeItem = useCallback(
+    ({ item, index }: { item: EpisodeItem; index: number }) => (
+      <EpisodeRow
+        episode={item}
+        index={index}
+        backdropUri={backdropUri}
+        imageHeaders={imageHeaders}
+        buttonRef={index === 0 ? episode0Ref : undefined}
+        hasPreferredFocus={preferEpisodeFocus && index === 0 && !resolvingError}
+        disabled={isPlayerBusy}
+        onPress={handleSelectEpisode}
+        onFocusIndex={handleEpisodeFocus}
+      />
+    ),
+    [
+      backdropUri,
+      handleEpisodeFocus,
+      handleSelectEpisode,
+      imageHeaders,
+      isPlayerBusy,
+      preferEpisodeFocus,
+      resolvingError,
+    ]
+  );
+
+  const episodeKeyExtractor = useCallback(
+    (item: EpisodeItem, index: number) =>
+      item.id || `ep-${item.seasonNumber}-${item.episodeNumber}-${index}`,
+    []
+  );
+
   return (
     <View style={styles.container}>
-      {/* 1080p Arka Plan Kapak Görseli */}
       <ImageBackground
         source={
-          backdropUri
-            ? { uri: backdropUri, headers: IMAGE_HEADERS }
-            : undefined
+          backdropUri ? { uri: backdropUri, headers: imageHeaders } : undefined
         }
         style={styles.backgroundImage}
         resizeMode="cover"
@@ -484,38 +675,52 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
           }
         }}
       >
-        <View style={styles.gradientOverlay}>
-          <ScrollView
-            ref={scrollViewRef}
-            style={styles.scrollArea}
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}
+        <View style={styles.scrimOverlay}>
+          <View
+            style={styles.pageContent}
             pointerEvents={isPlayerBusy ? 'none' : 'auto'}
           >
-            {/* Üst Başlık & Geri Dön Butonu */}
+            {/* Ust Bar */}
             <View style={styles.topNavRow}>
               <Pressable
                 focusable={!isPlayerBusy}
+                android_disableSound={true}
                 onPress={onBack}
-                onFocus={handleTopNavFocus}
                 style={({ focused }) => [
                   styles.navBackButton,
                   focused && styles.navBackButtonFocused,
                 ]}
               >
-                <Text style={styles.navBackIcon}>‹</Text>
-                <Text style={styles.navBackText}>Geri Dön</Text>
+                {({ focused }) => (
+                  <>
+                    <TVPlayerIcon
+                      name="back"
+                      color={focused ? '#0B0C10' : '#FFFFFF'}
+                      size={16}
+                    />
+                    <Text
+                      style={[
+                        styles.navBackText,
+                        focused && styles.navBackTextFocused,
+                      ]}
+                    >
+                      Geri
+                    </Text>
+                  </>
+                )}
               </Pressable>
               <Text style={styles.brandTitle}>PIVOT</Text>
             </View>
 
-            {/* Dizi Detay Üst Başlığı (Sol Afiş + Sağ Bilgiler) */}
-            <View style={styles.detailRow}>
-              <View style={styles.posterContainer}>
+            {/* Kompakt Sinematik Hero Satiri */}
+            <View style={styles.heroRow}>
+              <View style={styles.posterFrame}>
                 <Image
-                  source={{ uri: posterUri, headers: IMAGE_HEADERS }}
+                  source={{ uri: posterUri, headers: imageHeaders }}
                   style={styles.posterImage}
                   resizeMode="cover"
+                  resizeMethod="resize"
+                  fadeDuration={0}
                   onError={() => {
                     if (posterUri.endsWith('.webp')) {
                       setPosterUri(posterUri.replace(/\.webp$/, '.jpg'));
@@ -524,132 +729,170 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
                 />
               </View>
 
-              <View style={styles.infoContainer}>
-                <Text style={styles.seriesTitle} numberOfLines={2}>
+              <View style={styles.heroInfoCol}>
+                <Text style={styles.seriesTitle} numberOfLines={1}>
                   {detail?.title || series.title}
                 </Text>
 
-                {/* Rozetler ve Meta */}
-                <View style={styles.metaRow}>
-                  {series.year || detail?.year ? (
-                    <View style={styles.badgeNormal}>
-                      <Text style={styles.badgeText}>{detail?.year || series.year}</Text>
+                {/* Temiz Tek Satir Meta Seridi */}
+                <View style={styles.metaLineRow}>
+                  {imdbValue ? (
+                    <View style={styles.imdbBadge}>
+                      <Text style={styles.imdbText}>IMDb {imdbValue}</Text>
                     </View>
                   ) : null}
 
-                  {series.imdbRating || detail?.imdbRating ? (
-                    <View style={styles.badgeImdb}>
-                      <Text style={styles.imdbStar}>★</Text>
-                      <Text style={styles.imdbText}>
-                        IMDb {detail?.imdbRating || series.imdbRating}
-                      </Text>
-                    </View>
+                  {yearValue ? (
+                    <Text style={styles.metaValueText}>{yearValue}</Text>
                   ) : null}
 
-                  {detail?.seasons && detail.seasons.length > 0 ? (
-                    <View style={styles.badgeAccent}>
-                      <Text style={styles.badgeAccentText}>
-                        {detail.seasons.length} Sezon
-                      </Text>
-                    </View>
+                  {seasonsList.length > 0 ? (
+                    <Text style={styles.metaValueText}>
+                      {hasMultipleSeasons
+                        ? `${seasonsList.length} Sezon`
+                        : `${episodes.length} Bölüm`}
+                    </Text>
                   ) : null}
 
-                  {series.languageBadge ? (
-                    <View style={styles.badgeNormal}>
-                      <Text style={styles.badgeText}>{series.languageBadge}</Text>
-                    </View>
+                  {genresText ? (
+                    <Text style={styles.metaGenresText} numberOfLines={1}>
+                      {genresText}
+                    </Text>
                   ) : null}
+
+                  <View style={styles.hdBadge}>
+                    <Text style={styles.hdBadgeText}>HD</Text>
+                  </View>
                 </View>
 
-                {/* Türler */}
-                {detail?.genres && detail.genres.length > 0 ? (
-                  <View style={styles.genreRow}>
-                    {detail.genres.map((genre) => (
-                      <View key={genre} style={styles.genrePill}>
-                        <Text style={styles.genreText}>{genre}</Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-
-                {/* Dizi Özeti */}
-                <Text style={styles.overviewText} numberOfLines={3}>
+                <Text style={styles.overviewText} numberOfLines={2}>
                   {detail?.description ||
                     series.overview ||
-                    `${series.title} dizisini tüm sezon ve bölümleriyle HD kalitede izleyebilirsiniz.`}
+                    `${series.title} dizisini tüm bölümleriyle HD kalitede izleyebilirsiniz.`}
                 </Text>
               </View>
             </View>
 
-            {/* SEZONLAR VE BÖLÜMLER ALANI */}
-            <View style={styles.seasonsSection}>
-              <Text style={styles.sectionHeader}>
-                {detail?.title || series.title} DİZİSİNİN TÜM BÖLÜMLERİ
-              </Text>
-
+            {/* ALT ALAN: SEZON & BOLUM LISTESI */}
+            <View style={styles.episodesArea}>
               {loading ? (
                 <View style={styles.loadingBox}>
-                  <ActivityIndicator size="small" color={Colors.primary} />
-                  <Text style={styles.loadingText}>Sezonlar ve bölümler yükleniyor...</Text>
+                  <ActivityIndicator size="small" color="#E50914" />
+                  <Text style={styles.loadingText}>
+                    Bölümler yükleniyor...
+                  </Text>
                 </View>
-              ) : detail?.seasons && detail.seasons.length > 0 ? (
-                <>
-                  {/* Yatay Sezon Sekmeleri */}
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.seasonsTabRow}
+              ) : seasonsList.length === 0 ? (
+                <View style={styles.emptyBox}>
+                  <Text style={styles.emptyText}>
+                    Bu dizi için henüz bölüm eklenmemiş.
+                  </Text>
+                </View>
+              ) : hasMultipleSeasons ? (
+                /* COKLU SEZON: Sol Dikey Sezon Rayi + Sag Netflix Bolum Satirlari */
+                <View style={styles.splitContainer}>
+                  <TVFocusGuideView
+                    trapFocusLeft={true}
+                    style={styles.seasonRailCol}
                   >
-                    {detail.seasons.map((season, idx) => (
-                      <SeasonTabButton
-                        key={`s-${season.seasonNumber}`}
-                        season={season}
-                        isActive={season.seasonNumber === activeSeasonNumber}
-                        hasPreferredFocus={idx === 0}
-                        disabled={isPlayerBusy}
-                        onPress={(sNum) => setActiveSeasonNumber(sNum)}
-                        onFocus={handleSeasonFocus}
+                    <Text style={styles.columnHeading}>Sezonlar</Text>
+                    <View style={styles.listWrapper}>
+                      <FlatList
+                        ref={seasonListRef}
+                        data={seasonsList}
+                        extraData={activeSeasonNumber}
+                        renderItem={renderSeasonItem}
+                        keyExtractor={seasonKeyExtractor}
+                        showsVerticalScrollIndicator={false}
+                        removeClippedSubviews={true}
+                        initialNumToRender={10}
+                        windowSize={5}
+                        contentContainerStyle={styles.seasonListContent}
                       />
-                    ))}
-                  </ScrollView>
+                    </View>
+                  </TVFocusGuideView>
 
-                  {/* Seçili Sezonun Bölümleri (TV 4 Kolon Izgara) */}
-                  {currentSeason && currentSeason.episodes.length > 0 ? (
-                    <View style={styles.episodesGrid}>
-                      {currentSeason.episodes.map((ep, idx) => (
-                        <EpisodeCard
-                          key={ep.id || `ep-${idx}`}
-                          episode={ep}
-                          index={idx}
-                          hasPreferredFocus={false}
-                          disabled={isPlayerBusy}
-                          onPress={handleSelectEpisode}
-                          onFocus={handleEpisodeFocus}
+                  <TVFocusGuideView
+                    trapFocusRight={true}
+                    style={styles.episodesRightCol}
+                  >
+                    <View style={styles.sectionHeadingRow}>
+                      <Text style={styles.columnHeading}>
+                        {currentSeason?.title || 'Bölümler'}
+                      </Text>
+                      <Text style={styles.episodeCountLabel}>
+                        {episodes.length} Bölüm
+                      </Text>
+                    </View>
+                    {episodes.length > 0 ? (
+                      <View style={styles.listWrapper}>
+                        <FlatList
+                          ref={episodesListRef}
+                          data={episodes}
+                          extraData={activeSeasonNumber}
+                          renderItem={renderEpisodeItem}
+                          keyExtractor={episodeKeyExtractor}
+                          showsVerticalScrollIndicator={false}
+                          removeClippedSubviews={true}
+                          initialNumToRender={8}
+                          maxToRenderPerBatch={10}
+                          windowSize={5}
+                          contentContainerStyle={styles.episodesListContent}
                         />
-                      ))}
+                      </View>
+                    ) : (
+                      <View style={styles.emptyBox}>
+                        <Text style={styles.emptyText}>
+                          Bu sezona ait bölüm bulunamadı.
+                        </Text>
+                      </View>
+                    )}
+                  </TVFocusGuideView>
+                </View>
+              ) : (
+                /* TEK SEZON: "1. Sezon" butonu YOK, dogrudan tam genislikte Bolumler */
+                <View style={styles.singleSeasonCol}>
+                  <View style={styles.sectionHeadingRow}>
+                    <Text style={styles.columnHeading}>Bölümler</Text>
+                    <Text style={styles.episodeCountLabel}>
+                      {episodes.length} Bölüm
+                    </Text>
+                  </View>
+                  {episodes.length > 0 ? (
+                    <View style={styles.listWrapper}>
+                      <FlatList
+                        ref={episodesListRef}
+                        data={episodes}
+                        renderItem={renderEpisodeItem}
+                        keyExtractor={episodeKeyExtractor}
+                        showsVerticalScrollIndicator={false}
+                        removeClippedSubviews={true}
+                        initialNumToRender={8}
+                        maxToRenderPerBatch={10}
+                        windowSize={5}
+                        contentContainerStyle={styles.episodesListContent}
+                      />
                     </View>
                   ) : (
                     <View style={styles.emptyBox}>
-                      <Text style={styles.emptyText}>Bu sezona ait bölüm bulunamadı.</Text>
+                      <Text style={styles.emptyText}>
+                        Bu dizi için bölüm bulunamadı.
+                      </Text>
                     </View>
                   )}
-                </>
-              ) : (
-                <View style={styles.emptyBox}>
-                  <Text style={styles.emptyText}>Bu dizi için henüz bölüm eklenmemiş.</Text>
                 </View>
               )}
             </View>
-          </ScrollView>
+          </View>
         </View>
       </ImageBackground>
 
-      {/* Bölüm Akışı Çözümleniyor Katmanı */}
+      {/* Bolum Akisi Cozumleniyor Katmani */}
       {resolvingEpisode && (
         <View style={styles.resolvingOverlay}>
-          <ActivityIndicator size="large" color={Colors.primary} />
+          <ActivityIndicator size="large" color="#E50914" />
           <Text style={styles.resolvingText}>
-            {resolvingEpisode.episode.title} hazırlanıyor, lütfen bekleyin...
+            {resolvingEpisode.episode.title} hazırlanıyor...
           </Text>
           <StreamResolverBridge
             embedUrl={resolvingEpisode.embedUrl}
@@ -661,48 +904,61 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
         </View>
       )}
 
-      {/* Bölüm Yükleme Hata Katmanı */}
+      {/* Bolum Yukleme Hata Katmani */}
       {resolvingError && (
         <View style={styles.resolvingOverlay}>
-          <Text style={styles.errorModalTitle}>⚠ Bölüm Bağlantı Sorunu</Text>
+          <View style={styles.errorDot} />
+          <Text style={styles.errorModalTitle}>Bölüm Bağlantı Sorunu</Text>
           <Text style={styles.errorModalDesc}>{resolvingError}</Text>
-          <View style={{ flexDirection: 'row', gap: 16 }}>
+          <View style={styles.errorButtonsRow}>
             {episodeSources.length > 1 && (
               <Pressable
                 focusable={true}
                 hasTVPreferredFocus={true}
+                android_disableSound={true}
                 onPress={() => {
                   const nextIdx =
                     (currentSourceIndex + 1) % episodeSources.length;
                   handleSwitchEpisodeSource(episodeSources[nextIdx], nextIdx);
                 }}
                 style={({ focused }) => [
-                  styles.retryButton,
-                  focused && styles.retryButtonFocused,
-                  { backgroundColor: '#E50914', borderColor: '#FFFFFF' },
+                  styles.errorButton,
+                  styles.errorButtonPrimary,
+                  focused && styles.errorButtonPrimaryFocused,
                 ]}
               >
-                <Text style={styles.retryButtonText}>
-                  {`Diğer Kaynağa Geç (${(currentSourceIndex + 1) % episodeSources.length + 1}/${episodeSources.length})`}
+                <Text style={styles.errorButtonText}>
+                  {`Diğer Kaynağa Geç (${((currentSourceIndex + 1) % episodeSources.length) + 1}/${episodeSources.length})`}
                 </Text>
               </Pressable>
             )}
             <Pressable
               focusable={true}
               hasTVPreferredFocus={episodeSources.length <= 1}
+              android_disableSound={true}
               onPress={() => setResolvingError(null)}
               style={({ focused }) => [
-                styles.retryButton,
-                focused && styles.retryButtonFocused,
+                styles.errorButton,
+                styles.errorButtonSecondary,
+                focused && styles.errorButtonSecondaryFocused,
               ]}
             >
-              <Text style={styles.retryButtonText}>Kapat</Text>
+              {({ focused }) => (
+                <Text
+                  style={[
+                    styles.errorButtonText,
+                    focused && styles.errorButtonTextDark,
+                  ]}
+                >
+                  Kapat
+                </Text>
+              )}
             </Pressable>
           </View>
         </View>
       )}
 
-      {/* 100% Native TV Video Oynatıcı (ExoPlayer & Otomatik Sonraki Bölüm) */}
+      {/* Native TV Video Oynatici */}
       {activeStream && activeEpisode && (
         <TVVideoPlayer
           movieTitle={detail?.title || series.title}
@@ -733,287 +989,366 @@ export const SeriesDetailScreen: React.FC<SeriesDetailScreenProps> = ({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0F0F0F',
+    backgroundColor: '#0D0E12',
   },
   backgroundImage: {
     flex: 1,
     width: '100%',
     height: '100%',
   },
-  gradientOverlay: {
+  scrimOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(15, 15, 15, 0.88)',
+    backgroundColor: 'rgba(13, 14, 18, 0.90)',
   },
-  scrollArea: {
+  pageContent: {
     flex: 1,
+    paddingHorizontal: 44,
+    paddingTop: 22,
   },
-  scrollContent: {
-    paddingHorizontal: 48, // Sol menü olmadığı için ekranın her iki tarafında dengeli 48px boşluk
-    paddingTop: 24,
-    paddingBottom: 160,
-  },
+  /* UST BAR */
   topNavRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 16,
+    marginBottom: 14,
   },
   navBackButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: 'transparent',
+    gap: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.11)',
+    paddingHorizontal: 14,
+    height: 36,
+    borderRadius: 18,
   },
   navBackButtonFocused: {
     backgroundColor: '#FFFFFF',
-    borderColor: '#FFFFFF',
-    transform: [{ scale: 1.05 }],
-  },
-  navBackIcon: {
-    fontSize: 20,
-    color: '#FFFFFF',
-    marginRight: 6,
-    fontWeight: 'bold',
   },
   navBackText: {
-    fontSize: 15,
+    fontSize: 13.5,
     color: '#FFFFFF',
     fontWeight: '700',
   },
+  navBackTextFocused: {
+    color: '#0B0C10',
+  },
   brandTitle: {
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '900',
     color: Colors.primary,
     letterSpacing: 2,
   },
-  detailRow: {
+  /* KOMPAKT HERO BILGI SATIRI */
+  heroRow: {
     flexDirection: 'row',
-    marginBottom: 20,
+    alignItems: 'center',
+    marginBottom: 18,
   },
-  posterContainer: {
-    width: 155,
-    height: 228,
+  posterFrame: {
+    width: 88,
+    height: 126,
     borderRadius: 8,
     overflow: 'hidden',
-    backgroundColor: '#202020',
-    elevation: 8,
+    backgroundColor: '#171922',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
   },
   posterImage: {
     width: '100%',
     height: '100%',
   },
-  infoContainer: {
+  heroInfoCol: {
     flex: 1,
-    marginLeft: 32,
-    justifyContent: 'flex-start',
+    marginLeft: 22,
+    justifyContent: 'center',
   },
   seriesTitle: {
-    fontSize: 28,
-    fontWeight: '800',
+    fontSize: 26,
+    fontWeight: '900',
     color: '#FFFFFF',
-    marginBottom: 12,
-    letterSpacing: 0.5,
+    letterSpacing: 0.2,
+    marginBottom: 7,
   },
-  metaRow: {
+  metaLineRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 10,
-    marginBottom: 12,
-  },
-  badgeNormal: {
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  badgeText: {
-    fontSize: 14,
-    color: '#CCCCCC',
-    fontWeight: '600',
-  },
-  badgeImdb: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(245, 197, 24, 0.18)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(245, 197, 24, 0.4)',
-  },
-  imdbStar: {
-    color: '#F5C518',
-    fontSize: 14,
-    marginRight: 4,
-    fontWeight: 'bold',
-  },
-  imdbText: {
-    fontSize: 14,
-    color: '#F5C518',
-    fontWeight: '800',
-  },
-  badgeAccent: {
-    backgroundColor: 'rgba(229, 9, 20, 0.2)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(229, 9, 20, 0.4)',
-  },
-  badgeAccentText: {
-    fontSize: 14,
-    color: '#FF6B6B',
-    fontWeight: '700',
-  },
-  genreRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 14,
-  },
-  genrePill: {
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-    borderRadius: 4,
-  },
-  genreText: {
-    fontSize: 13,
-    color: '#BBBBBB',
-    fontWeight: '500',
-  },
-  overviewText: {
-    fontSize: 15,
-    lineHeight: 23,
-    color: '#CCCCCC',
-  },
-  seasonsSection: {
-    marginTop: 14,
-    paddingTop: 8,
-  },
-  sectionHeader: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#8E929E',
-    letterSpacing: 1.2,
-    marginBottom: 14,
-  },
-  seasonsTabRow: {
-    flexDirection: 'row',
-    gap: 14,
-    paddingVertical: 12,
-    marginBottom: 16,
-  },
-  seasonTabPressable: {
-    borderRadius: 8,
-  },
-  seasonTabButton: {
-    paddingHorizontal: 22,
-    paddingVertical: 11,
-    borderRadius: 8,
-    backgroundColor: '#222222',
-  },
-  seasonTabButtonActive: {
-    backgroundColor: '#383838',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.3)',
-  },
-  seasonTabButtonFocused: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#FFFFFF',
-    elevation: 8,
-  },
-  seasonTabText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#AAAAAA',
-  },
-  seasonTabTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '800',
-  },
-  seasonTabTextFocused: {
-    color: '#000000',
-    fontWeight: '900',
-  },
-  episodesGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 18,
-  },
-  episodePressable: {
-    width: '31.8%', // 1 satırda 3 kolon tam ve eşit yayılmış
-    borderRadius: 8,
-  },
-  episodeCard: {
-    padding: 14,
-    borderRadius: 8,
-    minHeight: 88,
-    justifyContent: 'space-between',
-  },
-  episodeCardNormal: {
-    backgroundColor: '#1E1E1E',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-  },
-  episodeCardFocused: {
-    backgroundColor: Colors.primary,
-    borderColor: 'transparent',
-    elevation: 10,
-  },
-  episodeCardHeader: {
     marginBottom: 8,
   },
-  episodeTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#E0E0E0',
+  imdbBadge: {
+    backgroundColor: 'rgba(245, 197, 24, 0.18)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 5,
   },
-  episodeTextFocused: {
-    color: '#FFFFFF',
+  imdbText: {
+    fontSize: 12.5,
+    color: '#F5C518',
     fontWeight: '800',
   },
-  episodeCardFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  metaValueText: {
+    fontSize: 13,
+    color: '#D1D5DB',
+    fontWeight: '700',
   },
-  episodeDate: {
-    fontSize: 12,
-    color: '#888888',
-    fontWeight: '500',
+  metaGenresText: {
+    fontSize: 13,
+    color: '#9BA0AE',
+    fontWeight: '600',
+    maxWidth: 320,
   },
-  episodeDateFocused: {
-    color: '#FFD2D2',
-  },
-  episodeBadgeRow: {
-    flexDirection: 'row',
-    gap: 6,
-    alignItems: 'center',
-  },
-  miniBadge: {
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
-    paddingHorizontal: 6,
+  hdBadge: {
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 4,
   },
-  miniBadgeFocused: {
-    backgroundColor: 'rgba(0, 0, 0, 0.25)',
-  },
-  miniBadgeIcon: {
+  hdBadgeText: {
     fontSize: 11,
-  },
-  miniBadgeText: {
-    fontSize: 10,
+    color: '#FFFFFF',
     fontWeight: '800',
-    color: '#CCCCCC',
   },
-  miniBadgeTextFocused: {
+  overviewText: {
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: '#B8BBC6',
+  },
+  /* BOLUMLER VE SEZONLAR ALANI */
+  episodesArea: {
+    flex: 1,
+    overflow: 'hidden',
+  },
+  listWrapper: {
+    flex: 1,
+    overflow: 'hidden',
+  },
+  splitContainer: {
+    flex: 1,
+    flexDirection: 'row',
+    gap: 20,
+  },
+  seasonRailCol: {
+    width: 178,
+    height: '100%',
+  },
+  episodesRightCol: {
+    flex: 1,
+    height: '100%',
+  },
+  singleSeasonCol: {
+    flex: 1,
+    height: '100%',
+  },
+  sectionHeadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  columnHeading: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#E5E7EB',
+    letterSpacing: 0.4,
+    marginBottom: 10,
+  },
+  episodeCountLabel: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#8E929F',
+    marginBottom: 10,
+  },
+  seasonListContent: {
+    paddingBottom: 60,
+  },
+  episodesListContent: {
+    paddingHorizontal: 0,
+    paddingTop: 0,
+    paddingBottom: 80,
+  },
+  /* SOL DIKEY SEZON RAYI */
+  seasonRailItem: {
+    height: 48,
+    marginBottom: 6,
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    overflow: 'hidden',
+  },
+  seasonRailItemActive: {
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+  },
+  seasonRailItemFocused: {
+    backgroundColor: '#FFFFFF',
+  },
+  seasonActiveStrip: {
+    position: 'absolute',
+    left: 0,
+    top: 8,
+    bottom: 8,
+    width: 3,
+    borderRadius: 2,
+    backgroundColor: '#E50914',
+  },
+  seasonActiveStripFocused: {
+    backgroundColor: '#E50914',
+  },
+  seasonRailTitle: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#9BA0AE',
+    paddingLeft: 4,
+  },
+  seasonRailTitleActive: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  seasonRailTitleFocused: {
+    color: '#0B0C10',
+    fontWeight: '900',
+  },
+  seasonRailCount: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#6E7381',
+    marginLeft: 8,
+    fontVariant: ['tabular-nums'],
+  },
+  seasonRailCountFocused: {
+    color: '#3A3E4A',
+  },
+  /* NETFLIX / PRIME YATAY BOLUM SATIRI (CERCEVESIZ SOFT-FOCUS) */
+  episodeRowPressable: {
+    marginBottom: 8,
+    borderRadius: 10,
+  },
+  episodeRowCard: {
+    height: 76,
+    borderRadius: 10,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    overflow: 'hidden',
+  },
+  episodeRowCardNormal: {
+    backgroundColor: 'rgba(255, 255, 255, 0.035)',
+  },
+  episodeRowCardFocused: {
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  episodeActiveStrip: {
+    position: 'absolute',
+    left: 0,
+    top: 12,
+    bottom: 12,
+    width: 3,
+    borderRadius: 2,
+    backgroundColor: '#E50914',
+  },
+  episodeIndexText: {
+    width: 28,
+    textAlign: 'center',
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#7A8090',
+    fontVariant: ['tabular-nums'],
+  },
+  episodeIndexTextFocused: {
+    color: '#FFFFFF',
+  },
+  episodeThumbWrap: {
+    width: 108,
+    height: 58,
+    borderRadius: 6,
+    overflow: 'hidden',
+    backgroundColor: '#181A22',
+  },
+  episodeThumbImage: {
+    width: '100%',
+    height: '100%',
+  },
+  episodeThumbScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(8, 9, 13, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  episodePlayCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(17, 18, 24, 0.85)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingLeft: 1,
+  },
+  episodePlayCircleFocused: {
+    backgroundColor: '#E50914',
+  },
+  episodeInfoCol: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  episodeRowTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#C8CCD6',
+  },
+  episodeRowTitleFocused: {
+    color: '#FFFFFF',
+  },
+  episodeRowMeta: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#8E929F',
+    marginTop: 4,
+  },
+  episodeRowMetaFocused: {
+    color: '#D1D5DB',
+  },
+  episodeRightCol: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  langBadgeDub: {
+    backgroundColor: 'rgba(229, 9, 20, 0.22)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 5,
+  },
+  langBadgeDubFocused: {
+    backgroundColor: 'rgba(229, 9, 20, 0.42)',
+  },
+  langBadgeSub: {
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 5,
+  },
+  langBadgeSubFocused: {
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+  },
+  langBadgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  watchPill: {
+    backgroundColor: '#E50914',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 14,
+  },
+  watchPillText: {
+    fontSize: 12,
+    fontWeight: '800',
     color: '#FFFFFF',
   },
   loadingBox: {
@@ -1023,23 +1358,21 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     fontSize: 14,
-    color: '#999999',
+    color: '#9BA0AE',
     marginLeft: 10,
+    fontWeight: '600',
   },
   emptyBox: {
     paddingVertical: 24,
   },
   emptyText: {
     fontSize: 14,
-    color: '#777777',
+    color: '#7A8090',
   },
+  /* COZUMLEME VE HATA KATMANLARI */
   resolvingOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.92)',
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(13, 14, 18, 0.94)',
     justifyContent: 'center',
     alignItems: 'center',
     zIndex: 9998,
@@ -1049,37 +1382,58 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#FFFFFF',
     marginTop: 16,
-    fontWeight: '600',
+    fontWeight: '700',
+  },
+  errorDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#E50914',
+    marginBottom: 12,
   },
   errorModalTitle: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '800',
-    color: '#FF4D4D',
+    color: '#FFFFFF',
     marginBottom: 8,
   },
   errorModalDesc: {
-    fontSize: 14,
-    color: '#CCCCCC',
+    fontSize: 14.5,
+    color: '#B8BBC6',
     textAlign: 'center',
-    marginBottom: 20,
-    maxWidth: 400,
+    marginBottom: 24,
+    maxWidth: 440,
+    lineHeight: 21,
   },
-  retryButton: {
-    backgroundColor: '#333333',
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: 'transparent',
+  errorButtonsRow: {
+    flexDirection: 'row',
+    gap: 14,
   },
-  retryButtonFocused: {
+  errorButton: {
+    paddingHorizontal: 22,
+    height: 42,
+    borderRadius: 21,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  errorButtonPrimary: {
+    backgroundColor: 'rgba(229, 9, 20, 0.85)',
+  },
+  errorButtonPrimaryFocused: {
+    backgroundColor: '#E50914',
+  },
+  errorButtonSecondary: {
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  errorButtonSecondaryFocused: {
     backgroundColor: '#FFFFFF',
-    borderColor: '#FFFFFF',
-    transform: [{ scale: 1.05 }],
   },
-  retryButtonText: {
-    fontSize: 15,
-    fontWeight: '700',
+  errorButtonText: {
+    fontSize: 14,
+    fontWeight: '800',
     color: '#FFFFFF',
+  },
+  errorButtonTextDark: {
+    color: '#0B0C10',
   },
 });

@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { ImageBackground, StyleSheet, Text, View } from 'react-native';
+import { ProviderRegistry } from '../providers/ProviderRegistry';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
 import { TVFocusableButton } from './TVFocusableButton';
 
-const IMAGE_HEADERS = {
-  'Referer': 'https://www.hdfilmcehennemi.nl/',
+const getImageHeaders = () => ({
+  'Referer': `${ProviderRegistry.getActiveProvider().baseUrl}/`,
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
   'Accept':
@@ -13,10 +14,11 @@ const IMAGE_HEADERS = {
   'sec-fetch-dest': 'image',
   'sec-fetch-mode': 'no-cors',
   'sec-fetch-site': 'same-origin',
-};
+});
 
 interface HeroBillboardProps {
   item: MediaItem;
+  sidebarFocusTag?: number;
   onPlayPress: (item: MediaItem) => void;
   onDetailPress: (item: MediaItem) => void;
   onFocus?: (action: string) => void;
@@ -24,6 +26,7 @@ interface HeroBillboardProps {
 
 const HeroBillboardComponent: React.FC<HeroBillboardProps> = ({
   item,
+  sidebarFocusTag,
   onPlayPress,
   onDetailPress,
   onFocus,
@@ -44,7 +47,7 @@ const HeroBillboardComponent: React.FC<HeroBillboardProps> = ({
           imgUri
             ? {
                 uri: imgUri,
-                headers: IMAGE_HEADERS,
+                headers: getImageHeaders(),
               }
             : undefined
         }
@@ -95,6 +98,7 @@ const HeroBillboardComponent: React.FC<HeroBillboardProps> = ({
             <View style={styles.buttonRow}>
               <TVFocusableButton
                 hasTVPreferredFocus={true}
+                nextFocusLeft={sidebarFocusTag}
                 label="Hemen İzle"
                 iconText="▶"
                 variant="primary"

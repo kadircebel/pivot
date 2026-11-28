@@ -384,6 +384,9 @@ export class HdFilmCehennemiProvider implements IMovieSourceProvider {
   readonly name = 'HDFilmCehennemi';
   readonly baseUrl = 'https://www.hdfilmcehennemi.nl';
   readonly version = '1.0.0';
+  readonly subtitle = 'Film & Dizi • Klasik Kaynak';
+  readonly languageLabel = 'TR';
+  readonly supportsSeries = true;
 
   /**
    * Güvenli HTML çekme yardımcısı

@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef, useEffect } from 'react';
+import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import {
   Animated,
   Image,
@@ -8,18 +8,28 @@ import {
   View,
   findNodeHandle,
 } from 'react-native';
+import { ProviderRegistry } from '../providers/ProviderRegistry';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
 
-const IMAGE_HEADERS = {
-  'Referer': 'https://www.hdfilmcehennemi.nl/',
-  'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  'Accept':
-    'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-  'sec-fetch-dest': 'image',
-  'sec-fetch-mode': 'no-cors',
-  'sec-fetch-site': 'same-origin',
+const imageHeadersCache = new Map<string, Record<string, string>>();
+
+const getCachedImageHeaders = (baseUrl: string): Record<string, string> => {
+  let cached = imageHeadersCache.get(baseUrl);
+  if (!cached) {
+    cached = {
+      'Referer': `${baseUrl}/`,
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Accept':
+        'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      'sec-fetch-dest': 'image',
+      'sec-fetch-mode': 'no-cors',
+      'sec-fetch-site': 'same-origin',
+    };
+    imageHeadersCache.set(baseUrl, cached);
+  }
+  return cached;
 };
 
 interface TVFocusableCardProps {
@@ -33,9 +43,11 @@ interface TVFocusableCardProps {
   nextFocusDown?: number;
   nextFocusLeft?: number;
   nextFocusRight?: number;
+  cardIndex?: number;
+  onCardNodeTag?: (index: number, tag: number | undefined) => void;
   style?: any;
-  onPress: (item: MediaItem) => void;
-  onFocus?: (item: MediaItem) => void;
+  onPress?: (item: MediaItem) => void;
+  onFocus?: (item: MediaItem, index?: number) => void;
 }
 
 const TVFocusableCardComponent: React.FC<TVFocusableCardProps> = ({
@@ -43,38 +55,42 @@ const TVFocusableCardComponent: React.FC<TVFocusableCardProps> = ({
   width = 124,
   height = 180,
   hasTVPreferredFocus = false,
-  isFirst = false,
+  isFirst: _isFirst = false,
   isLast = false,
   nextFocusUp,
   nextFocusDown,
   nextFocusLeft,
   nextFocusRight,
+  cardIndex,
+  onCardNodeTag,
   style,
   onPress,
   onFocus,
 }) => {
-  const [isFocused, setIsFocused] = useState(false);
   const [imageError, setImageError] = useState(false);
   const [currentUri, setCurrentUri] = useState<string>(item.posterUrl || '');
   const pressableRef = useRef<View>(null);
   const [selfTag, setSelfTag] = useState<number | undefined>(undefined);
 
   const updateTag = useCallback(() => {
-    if (pressableRef.current && isLast) {
-      setSelfTag(findNodeHandle(pressableRef.current) || undefined);
+    if (!pressableRef.current) return;
+    const tag = findNodeHandle(pressableRef.current) || undefined;
+    if (isLast) {
+      setSelfTag(tag);
     }
-  }, [isLast]);
+    if (onCardNodeTag && cardIndex !== undefined) {
+      onCardNodeTag(cardIndex, tag);
+    }
+  }, [cardIndex, isLast, onCardNodeTag]);
 
-  // Smooth Zoom (Büyüme) Animasyonu
-  const scaleAnim = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    Animated.timing(scaleAnim, {
-      toValue: isFocused ? 1.07 : 1.0,
-      duration: 160,
-      useNativeDriver: true,
-    }).start();
-  }, [isFocused, scaleAnim]);
+  // Tek Native Animated.Value: Odak geçişlerinde 0 React re-render, saf UI-thread animasyon
+  const focusAnim = useRef(new Animated.Value(0)).current;
+  const scaleAnim = useRef(
+    focusAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.07] })
+  ).current;
+  const titleOpacity = useRef(
+    focusAnim.interpolate({ inputRange: [0, 1], outputRange: [0.72, 1] })
+  ).current;
 
   // item değiştiğinde görsel URI'sini güncelle
   useEffect(() => {
@@ -91,17 +107,57 @@ const TVFocusableCardComponent: React.FC<TVFocusableCardProps> = ({
   }, [currentUri]);
 
   const handleFocus = useCallback(() => {
-    setIsFocused(true);
-    onFocus?.(item);
-  }, [item, onFocus]);
+    focusAnim.stopAnimation();
+    Animated.timing(focusAnim, {
+      toValue: 1,
+      duration: 100,
+      useNativeDriver: true,
+    }).start();
+    onFocus?.(item, cardIndex);
+  }, [cardIndex, focusAnim, item, onFocus]);
 
   const handleBlur = useCallback(() => {
-    setIsFocused(false);
-  }, []);
+    focusAnim.stopAnimation();
+    Animated.timing(focusAnim, {
+      toValue: 0,
+      duration: 90,
+      useNativeDriver: true,
+    }).start();
+  }, [focusAnim]);
 
   const handlePress = useCallback(() => {
-    onPress(item);
+    onPress?.(item);
   }, [item, onPress]);
+
+  const providerBaseUrl = ProviderRegistry.getActiveProvider().baseUrl;
+  const imageSource = useMemo(
+    () =>
+      currentUri
+        ? { uri: currentUri, headers: getCachedImageHeaders(providerBaseUrl) }
+        : null,
+    [currentUri, providerBaseUrl]
+  );
+
+  const pressableStyle = useMemo(
+    () => [styles.pressableWrapper, { width }, style],
+    [style, width]
+  );
+  const posterWrapperStyle = useMemo(
+    () => [styles.posterWrapper, { height }],
+    [height]
+  );
+  const animatedCardStyle = useMemo(
+    () => [styles.animatedCard, { transform: [{ scale: scaleAnim }] }],
+    [scaleAnim]
+  );
+  const overlayStyle = useMemo(
+    () => [styles.focusedOverlay, { opacity: focusAnim }],
+    [focusAnim]
+  );
+  const titleStyle = useMemo(
+    () => [styles.title, { opacity: titleOpacity }],
+    [titleOpacity]
+  );
 
   return (
     <Pressable
@@ -109,6 +165,7 @@ const TVFocusableCardComponent: React.FC<TVFocusableCardProps> = ({
       onLayout={updateTag}
       hasTVPreferredFocus={hasTVPreferredFocus}
       focusable={true}
+      android_disableSound={true}
       nextFocusUp={nextFocusUp}
       nextFocusDown={nextFocusDown}
       nextFocusLeft={nextFocusLeft}
@@ -116,29 +173,17 @@ const TVFocusableCardComponent: React.FC<TVFocusableCardProps> = ({
       onFocus={handleFocus}
       onBlur={handleBlur}
       onPress={handlePress}
-      style={[
-        styles.pressableWrapper,
-        { width },
-        isFocused && styles.pressableFocused,
-        style,
-      ]}
+      style={pressableStyle}
     >
-      <Animated.View
-        style={[
-          styles.animatedCard,
-          { transform: [{ scale: scaleAnim }] },
-          isFocused && styles.animatedCardFocused,
-        ]}
-      >
-        <View style={[styles.posterWrapper, { height }]}>
-          {!imageError && currentUri ? (
+      <Animated.View style={animatedCardStyle}>
+        <View style={posterWrapperStyle}>
+          {!imageError && imageSource ? (
             <Image
-              source={{
-                uri: currentUri,
-                headers: IMAGE_HEADERS,
-              }}
+              source={imageSource}
               style={styles.posterImage}
               resizeMode="cover"
+              resizeMethod="resize"
+              fadeDuration={0}
               onError={handleImageError}
             />
           ) : (
@@ -167,23 +212,18 @@ const TVFocusableCardComponent: React.FC<TVFocusableCardProps> = ({
             </View>
           ) : null}
 
-          {/* Odaklandığında Ortada Oynat Butonu */}
-          {isFocused ? (
-            <View style={styles.focusedOverlay}>
-              <View style={styles.playButtonCircle}>
-                <Text style={styles.playIcon}>▶</Text>
-              </View>
+          {/* Odaklandığında Ortada Oynat Butonu (Önceden mount edilmiş, yalnızca GPU opacity değişir) */}
+          <Animated.View pointerEvents="none" style={overlayStyle}>
+            <View style={styles.playButtonCircle}>
+              <Text style={styles.playIcon}>▶</Text>
             </View>
-          ) : null}
+          </Animated.View>
         </View>
 
         <View style={styles.cardInfo}>
-          <Text
-            style={[styles.title, isFocused && styles.titleFocused]}
-            numberOfLines={2}
-          >
+          <Animated.Text style={titleStyle} numberOfLines={2}>
             {item.title}
-          </Text>
+          </Animated.Text>
 
           <Text style={styles.metaText}>{item.year || ' '}</Text>
         </View>
@@ -199,18 +239,11 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     overflow: 'visible',
   },
-  pressableFocused: {
-    zIndex: 10,
-  },
   animatedCard: {
     width: '100%',
     overflow: 'visible',
     borderWidth: 0,
     borderColor: 'transparent',
-  },
-  animatedCardFocused: {
-    zIndex: 10,
-    elevation: 8,
   },
   cardInfo: {
     height: 48,
@@ -298,7 +331,6 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 6,
   },
   playIcon: {
     color: '#FFFFFF',
@@ -306,14 +338,10 @@ const styles = StyleSheet.create({
     marginLeft: 2,
   },
   title: {
-    color: Colors.textSecondary,
-    fontSize: 11,
-    fontWeight: '600',
-    lineHeight: 14,
-  },
-  titleFocused: {
     color: '#FFFFFF',
-    fontWeight: '800',
+    fontSize: 11,
+    fontWeight: '700',
+    lineHeight: 14,
   },
   metaText: {
     color: Colors.textMuted,
@@ -322,4 +350,3 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
 });
-

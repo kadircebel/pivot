@@ -1,3 +1,9 @@
+import {
+  decryptPloyanHex,
+  encryptPloyanToken,
+  xorPloyanSubHash,
+} from './ployanCrypto';
+
 export interface SubtitleTrack {
   title: string;
   language: string;
@@ -6,6 +12,7 @@ export interface SubtitleTrack {
 
 export interface ExtractedStream {
   streamUrl: string;
+  streamType?: 'm3u8' | 'mp4';
   headers?: Record<string, string>;
   subtitles?: SubtitleTrack[];
   title?: string;
@@ -52,6 +59,65 @@ export function formatTime(seconds: number): string {
     return `${hrs}:${pad(mins)}:${pad(secs)}`;
   }
   return `${pad(mins)}:${pad(secs)}`;
+}
+
+function buildSortedSubtitles(
+  rawTracks: Array<{
+    file?: string;
+    src?: string;
+    label?: string;
+    name?: string;
+    title?: string;
+    language?: string;
+    lang?: string;
+    kind?: string;
+  }>
+): SubtitleTrack[] {
+  const subtitles: SubtitleTrack[] = [];
+  const titleCounts: Record<string, number> = {};
+
+  rawTracks.forEach((t, idx) => {
+    const rawUri = t.file || t.src;
+    if (rawUri && (!t.kind || t.kind === 'captions' || t.kind === 'subtitles')) {
+      const sUrl = rawUri.startsWith('//') ? `https:${rawUri}` : rawUri;
+      const detected = resolveSubtitleNameAndLanguage(
+        t.label || t.name || t.title || '',
+        t.language || t.lang || '',
+        sUrl,
+        idx
+      );
+      titleCounts[detected.title] = (titleCounts[detected.title] || 0) + 1;
+      subtitles.push({
+        title: detected.title,
+        language: detected.language,
+        uri: sUrl,
+      });
+    }
+  });
+
+  const seenCounts: Record<string, number> = {};
+  for (const sub of subtitles) {
+    if (titleCounts[sub.title] > 1) {
+      seenCounts[sub.title] = (seenCounts[sub.title] || 0) + 1;
+      sub.title = `${sub.title} ${seenCounts[sub.title]}`;
+    }
+  }
+
+  subtitles.sort((a, b) => {
+    const aIsTr = a.language === 'tr' || a.title.includes('Türkçe');
+    const bIsTr = b.language === 'tr' || b.title.includes('Türkçe');
+    if (aIsTr && !bIsTr) return -1;
+    if (!aIsTr && bIsTr) return 1;
+
+    const aIsEn = a.language === 'en' || a.title.includes('İngilizce');
+    const bIsEn = b.language === 'en' || b.title.includes('İngilizce');
+    if (aIsEn && !bIsEn) return -1;
+    if (!aIsEn && bIsEn) return 1;
+
+    return a.title.localeCompare(b.title);
+  });
+
+  return subtitles;
 }
 
 export interface SubtitleCue {
@@ -343,6 +409,142 @@ function safeBtoa(input: string): string {
   return output;
 }
 
+const PLOYAN_CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+
+async function resolveVidaraFilecode(
+  filecode: string,
+  sourceName?: string
+): Promise<ExtractedStream | null> {
+  const cleanCode = filecode.split(/[/?#]/)[0].trim();
+  if (!cleanCode) return null;
+
+  for (const host of ['https://vidara.to', 'https://sufgbva.com']) {
+    try {
+      const res = await fetch(`${host}/api/stream`, {
+        method: 'POST',
+        headers: {
+          'User-Agent': PLOYAN_CHROME_UA,
+          Referer: `${host}/e/${cleanCode}`,
+          Origin: host,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ filecode: cleanCode, device: 'desktop' }),
+      });
+      if (!res.ok) continue;
+
+      const json = await res.json();
+      if (json?.streaming_url && typeof json.streaming_url === 'string') {
+        const rawTracks = Array.isArray(json.subtitles)
+          ? json.subtitles
+              .filter((s: any) => s && s.type === 0 && s.file_path)
+              .map((s: any) => ({
+                file: s.file_path,
+                label: s.language || 'English',
+                kind: 'captions',
+              }))
+          : [];
+        return {
+          streamUrl: json.streaming_url,
+          streamType: 'm3u8',
+          headers: {
+            Accept: '*/*',
+            Referer: `${host}/`,
+            'User-Agent': PLOYAN_CHROME_UA,
+          },
+          subtitles: buildSortedSubtitles(rawTracks),
+          sourceName: sourceName || 'Vidara HD',
+        };
+      }
+    } catch {
+      // Yedek ayna sunucuya geç
+    }
+  }
+  return null;
+}
+
+async function resolvePloyanServer(
+  mid: string,
+  eps: string,
+  srv: string,
+  sourceName?: string
+): Promise<ExtractedStream | null> {
+  try {
+    const ts = Math.floor(Date.now() / 1000);
+    const token = encryptPloyanToken('player', `${mid}+${eps}+${srv}+${ts}`);
+    const res = await fetch(`https://ployan.me/get/${token}`, {
+      headers: {
+        'User-Agent': PLOYAN_CHROME_UA,
+        Referer: `https://ployan.me/watch/?v${srv}${eps}`,
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return null;
+
+    const json = await res.json();
+    if (json?.mode === 'direct' && typeof json.info === 'string') {
+      let subtitles: SubtitleTrack[] = [];
+      try {
+        const subHash = xorPloyanSubHash('player', `${mid}-${eps}`);
+        const subRes = await fetch(`https://ployan.me/sub/${subHash}/index.json`, {
+          headers: {
+            'User-Agent': PLOYAN_CHROME_UA,
+            Referer: 'https://ployan.me/',
+            Accept: 'application/json',
+          },
+        });
+        if (subRes.ok) {
+          const subJson = await subRes.json();
+          if (Array.isArray(subJson)) {
+            const mapped = subJson.map((s: any) => ({
+              file:
+                typeof s?.file === 'string' && s.file.startsWith('/')
+                  ? `https://ployan.me${s.file}`
+                  : s?.file,
+              label: s?.label || '',
+              lang: s?.lang || '',
+              kind: 'captions',
+            }));
+            subtitles = buildSortedSubtitles(mapped);
+          }
+        }
+      } catch {
+        // Altyazı opsiyoneldir
+      }
+
+      return {
+        streamUrl: `https://ployan.me/hls/${json.info}/master.m3u8`,
+        streamType: 'm3u8',
+        headers: {
+          Accept: '*/*',
+          Referer: 'https://ployan.me/',
+          'User-Agent': PLOYAN_CHROME_UA,
+        },
+        subtitles,
+        sourceName: sourceName || 'Ployan HD',
+      };
+    }
+
+    if (json?.mode === 'embed' && typeof json.info === 'string') {
+      const decrypted = decryptPloyanHex('player', json.info).replace(/-\d+$/, '');
+      if (
+        decrypted.includes('vidara.') ||
+        decrypted.includes('sufgbva.') ||
+        srv === '5'
+      ) {
+        const code = decrypted.includes('/e/')
+          ? decrypted.split('/e/').pop() || ''
+          : decrypted;
+        return await resolveVidaraFilecode(code, sourceName);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
  * Doğrudan HTTP fetch ve JS script çözümü ile akışı ayıklar.
  * hdfilmcehennemi.mobi (Close Player) gibi kaynakları 300ms içinde çözer.
@@ -365,6 +567,138 @@ export async function extractDirectStream(
         subtitles: [],
         sourceName: sourceName || 'Kaynak',
       };
+    }
+
+    // 1b. Pilavyer Player (s.php?s=... -> window.__PLAYER__) doğrudan çözümleme
+    if (embedUrl.includes('/assets/js/s.php') || embedUrl.includes('pilavyerplay')) {
+      const res = await fetch(embedUrl, {
+        headers: {
+          Referer: refererUrl || 'https://filmizlebabam.click/',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        },
+      });
+      if (res.ok) {
+        const html = await res.text();
+        const playerMatch = /window\.__PLAYER__\s*=\s*(\{[\s\S]*?\});/.exec(html);
+        if (playerMatch?.[1]) {
+          const pj = JSON.parse(playerMatch[1]);
+          if (pj?.stream && typeof pj.stream === 'string') {
+            const originMatch = /^(https?:\/\/[^/]+)/i.exec(embedUrl);
+            const playerOrigin = originMatch ? `${originMatch[1]}/` : 'https://pilavyerplay.top/';
+            const subtitles = Array.isArray(pj.subs) ? buildSortedSubtitles(pj.subs) : [];
+            return {
+              streamUrl: pj.stream,
+              streamType: 'm3u8',
+              headers: {
+                Accept: '*/*',
+                Referer: playerOrigin,
+                'User-Agent':
+                  'Mozilla/5.0 (Linux; Android 11; Television_1080p) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              },
+              subtitles,
+              sourceName: sourceName || 'Kaynak 1',
+            };
+          }
+        }
+      }
+      return null;
+    }
+
+    // 1c. OK.ru Video Embed (data-options -> flashvars.metadata -> HLS / MP4)
+    if (embedUrl.includes('ok.ru/videoembed/') || embedUrl.includes('odnoklassniki.ru/videoembed/')) {
+      const OK_UA =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+      const res = await fetch(embedUrl, {
+        headers: {
+          Referer: refererUrl || 'https://izlefilm.net/',
+          'User-Agent': OK_UA,
+        },
+      });
+      if (res.ok) {
+        const html = await res.text();
+        const optMatch = /data-options="([^"]+)"/i.exec(html);
+        if (optMatch?.[1]) {
+          const decodedOpts = optMatch[1]
+            .replace(/&quot;/g, '"')
+            .replace(/&amp;/g, '&')
+            .replace(/&#0?39;|&apos;/g, "'")
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)));
+          const opts = JSON.parse(decodedOpts);
+          const rawMeta = opts?.flashvars?.metadata;
+          const meta = typeof rawMeta === 'string' ? JSON.parse(rawMeta) : rawMeta;
+          if (meta) {
+            const headers = {
+              Accept: '*/*',
+              Referer: 'https://ok.ru/',
+              'User-Agent': OK_UA,
+            };
+            const hlsUrl =
+              meta.hlsManifestUrl || meta.hlsMasterPlaylistUrl || meta.ondemandHls;
+            if (hlsUrl && typeof hlsUrl === 'string') {
+              return {
+                streamUrl: hlsUrl,
+                streamType: 'm3u8',
+                headers,
+                subtitles: [],
+                sourceName: sourceName || 'OK.ru',
+              };
+            }
+
+            if (Array.isArray(meta.videos) && meta.videos.length > 0) {
+              const priority = ['full', 'hd', 'sd', 'low', 'lowest', 'mobile'];
+              let bestVideo: any = null;
+              for (const quality of priority) {
+                bestVideo = meta.videos.find(
+                  (v: any) => v?.name === quality && typeof v?.url === 'string' && v.url
+                );
+                if (bestVideo) break;
+              }
+              if (!bestVideo) {
+                bestVideo = meta.videos.find(
+                  (v: any) => typeof v?.url === 'string' && v.url
+                );
+              }
+              if (bestVideo?.url) {
+                return {
+                  streamUrl: bestVideo.url,
+                  streamType: 'mp4',
+                  headers,
+                  subtitles: [],
+                  sourceName: sourceName || 'OK.ru',
+                };
+              }
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    // 1d. Ployan / 123Movies / Vidara doğrudan HLS çözümleme
+    if (
+      embedUrl.startsWith('https://ployan.me/api-resolve?') ||
+      embedUrl.includes('vidara.to/e/') ||
+      embedUrl.includes('sufgbva.com/e/')
+    ) {
+      if (embedUrl.startsWith('https://ployan.me/api-resolve?')) {
+        const mid = /[?&]mid=([^&]+)/i.exec(embedUrl)?.[1] || '';
+        const eps = /[?&]eps=([^&]+)/i.exec(embedUrl)?.[1] || '1';
+        const srv = /[?&]srv=([^&]+)/i.exec(embedUrl)?.[1] || '5';
+        if (mid) {
+          const primary = await resolvePloyanServer(mid, eps, srv, sourceName);
+          if (primary) return primary;
+          const fallbackSrv = srv === '5' ? '1' : '5';
+          const fallback = await resolvePloyanServer(mid, eps, fallbackSrv, sourceName);
+          if (fallback) return fallback;
+        }
+        return null;
+      }
+
+      const code = embedUrl.split('/e/').pop() || '';
+      return await resolveVidaraFilecode(code, sourceName);
     }
 
     // 2. hdfilmcehennemi.mobi / Close player kontrolü
@@ -426,60 +760,7 @@ export async function extractDirectStream(
       if (!streamUrl || typeof streamUrl !== 'string') return null;
 
       // Altyazıları ayrıştır ve dillere göre doğru adlandır
-      const subtitles: SubtitleTrack[] = [];
-      const titleCounts: Record<string, number> = {};
-
-      if (Array.isArray(rawTracks)) {
-        rawTracks.forEach((t: any, idx: number) => {
-          if (
-            t.file &&
-            (t.kind === 'captions' || t.kind === 'subtitles' || !t.kind)
-          ) {
-            let sUrl = t.file;
-            if (sUrl.startsWith('//')) sUrl = 'https:' + sUrl;
-
-            const detected = resolveSubtitleNameAndLanguage(
-              t.label || t.name || '',
-              t.language || '',
-              sUrl,
-              idx
-            );
-
-            titleCounts[detected.title] =
-              (titleCounts[detected.title] || 0) + 1;
-
-            subtitles.push({
-              title: detected.title,
-              language: detected.language,
-              uri: sUrl,
-            });
-          }
-        });
-
-        // Eğer aynı dilde birden fazla altyazı varsa numaralandır (Örn: Türkçe Altyazı 1, Türkçe Altyazı 2)
-        const seenCounts: Record<string, number> = {};
-        for (const sub of subtitles) {
-          if (titleCounts[sub.title] > 1) {
-            seenCounts[sub.title] = (seenCounts[sub.title] || 0) + 1;
-            sub.title = `${sub.title} ${seenCounts[sub.title]}`;
-          }
-        }
-
-        // Türkçe altyazıyı en başa (en üst sıraya) taşı, ardından İngilizce, ardından diğerleri
-        subtitles.sort((a, b) => {
-          const aIsTr = a.language === 'tr' || a.title.includes('Türkçe');
-          const bIsTr = b.language === 'tr' || b.title.includes('Türkçe');
-          if (aIsTr && !bIsTr) return -1;
-          if (!aIsTr && bIsTr) return 1;
-
-          const aIsEn = a.language === 'en' || a.title.includes('İngilizce');
-          const bIsEn = b.language === 'en' || b.title.includes('İngilizce');
-          if (aIsEn && !bIsEn) return -1;
-          if (!aIsEn && bIsEn) return 1;
-
-          return a.title.localeCompare(b.title);
-        });
-      }
+      const subtitles = Array.isArray(rawTracks) ? buildSortedSubtitles(rawTracks) : [];
 
       return {
         streamUrl,

@@ -1,147 +1,182 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ActivityIndicator,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TVFocusGuideView,
   View,
 } from 'react-native';
-import { HeroBillboard } from '../components/HeroBillboard';
 import { HorizontalMediaRow } from '../components/HorizontalMediaRow';
 import { TVFocusableButton } from '../components/TVFocusableButton';
+import { CacheStatusBadge } from '../components/CacheStatusBadge';
 import { HomeData } from '../core/interfaces/IMovieSourceProvider';
 import { ProviderRegistry } from '../providers/ProviderRegistry';
+import { logError } from '../services/appLogger';
+import { cacheKeys, contentCache } from '../services/contentCache';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
 
-const INITIAL_BILLBOARD: MediaItem = {
-  id: 'snap-slider-1',
-  title: 'Örümcek Adam Yepyeni Bir Gün',
-  originalTitle: 'Spider Man Brand New Day',
-  posterUrl: 'https://www.hdfilmcehennemi.nl/images/list/poster/spider-man-brand-new-day.webp',
-  backdropUrl: 'https://www.hdfilmcehennemi.nl/images/list/cover/spider-man-brand-new-day.webp',
-  year: '2026',
-  imdbRating: '8.0',
-  languageBadge: 'Türkçe Altyazılı',
-  type: 'movie',
-  detailUrl: 'https://www.hdfilmcehennemi.nl/spider-man-brand-new-day/',
-  overview:
-    'Örümcek Adam Yepyeni Bir Gün - Peter Parker şehri tehdit eden yeni ve karanlık güçlere karşı destansı bir mücadele veriyor.',
-};
-
-const INITIAL_HOME_DATA: HomeData = {
-  featured: [INITIAL_BILLBOARD],
-  sections: [],
-};
-
 interface HomeScreenProps {
+  sidebarFocusTag?: number;
   onSelectMovie?: (item: MediaItem) => void;
 }
 
-export const HomeScreen: React.FC<HomeScreenProps> = ({ onSelectMovie }) => {
-  const [loading, setLoading] = useState<boolean>(false);
-  const [homeData, setHomeData] = useState<HomeData | null>(INITIAL_HOME_DATA);
-  const [activeBillboardItem, setActiveBillboardItem] = useState<MediaItem | null>(INITIAL_BILLBOARD);
-  const [statusMessage, setStatusMessage] = useState<string>('Hazır');
-
+export const HomeScreen: React.FC<HomeScreenProps> = ({
+  sidebarFocusTag,
+  onSelectMovie,
+}) => {
   const provider = ProviderRegistry.getActiveProvider();
+  const [initialCached] = useState(() =>
+    contentCache.get<HomeData>(cacheKeys.home(provider.id))
+  );
+
+  const [loading, setLoading] = useState<boolean>(() => !initialCached);
+  const [homeData, setHomeData] = useState<HomeData | null>(
+    () => initialCached?.data ?? null
+  );
+  const [dataSource, setDataSource] = useState<'fresh' | 'cached'>(() =>
+    initialCached ? 'cached' : 'fresh'
+  );
+  const [fetchedAt, setFetchedAt] = useState<number | null>(
+    () => initialCached?.fetchedAt ?? null
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    setStatusMessage('Veriler çekiliyor...');
     try {
       const data = await provider.getHome();
       setHomeData(data);
-      if (data.featured && data.featured.length > 0) {
-        setActiveBillboardItem(data.featured[0]);
+      if (data.sections.length > 0 || data.featured.length > 0) {
+        const saved = contentCache.set<HomeData>(cacheKeys.home(provider.id), data);
+        setDataSource('fresh');
+        setFetchedAt(saved.fetchedAt);
       }
-      setStatusMessage('Veriler yüklendi');
-    } catch {
-      setStatusMessage('Bağlantı hatası, önbellek kullanılıyor');
+    } catch (err) {
+      logError('HomeScreen', 'load_home_error', err, { provider: provider.id });
     } finally {
       setLoading(false);
     }
   }, [provider]);
 
   useEffect(() => {
+    if (initialCached) {
+      return;
+    }
     loadData();
-  }, [loadData]);
+  }, [initialCached, loadData]);
 
-  // Kumanda odağı: JS render döngüsünü tıkamamak için kart odağında tüm sayfayı re-render etmiyoruz
+  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollYRef = useRef<number>(0);
+  const rowYOffsetsRef = useRef<Record<number, number>>({});
+  const lastRowIndexRef = useRef<number>(0);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    };
+  }, []);
+
+  const handleScroll = useCallback((e: any) => {
+    scrollYRef.current = e.nativeEvent.contentOffset.y;
+  }, []);
+
+  // Kumanda odağı: Yalnızca satır gerçekten değiştiğinde dikey kaydırma yap (animasyon ortasında hızı kesme)
+  const handleRowFocus = useCallback((sectionIndex: number) => {
+    if (sectionIndex === lastRowIndexRef.current) return;
+    lastRowIndexRef.current = sectionIndex;
+    const targetY = Math.max(0, rowYOffsetsRef.current[sectionIndex] ?? 0);
+    scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      const latestY = Math.max(
+        0,
+        rowYOffsetsRef.current[lastRowIndexRef.current] ?? 0
+      );
+      if (Math.abs(scrollYRef.current - latestY) > 6) {
+        scrollViewRef.current?.scrollTo({ y: latestY, animated: true });
+      }
+    }, 280);
+  }, []);
+
   const handleCardFocus = useCallback((_item: MediaItem) => {
     // Native odak animasyonu TVFocusableCard içinde sıfır gecikmeyle (useNativeDriver) çalışır
   }, []);
 
   const handleCardPress = useCallback((item: MediaItem) => {
-    setStatusMessage(`Seçildi: ${item.title}`);
     onSelectMovie?.(item);
   }, [onSelectMovie]);
 
-  const handlePlayPress = useCallback((item: MediaItem) => {
-    setStatusMessage(`Oynatılıyor: ${item.title}`);
-    onSelectMovie?.(item);
-  }, [onSelectMovie]);
-
-  const handleDetailPress = useCallback((item: MediaItem) => {
-    setStatusMessage(`Detay: ${item.title}`);
-    onSelectMovie?.(item);
-  }, [onSelectMovie]);
+  const firstNonEmptySectionIdx = homeData
+    ? homeData.sections.findIndex((s) => s.items && s.items.length > 0)
+    : -1;
 
   return (
     <View style={styles.screen}>
-      {/* Üst TV Başlık ve Durum Çubuğu */}
+      {/* Üst TV Başlık ve Önbellek Durum Rozeti */}
       <View style={styles.header}>
         <View style={styles.brandRow}>
           <Text style={styles.brandTitle}>PIVOT</Text>
-          <View style={styles.sourceBadge}>
-            <Text style={styles.sourceText}>Kaynak: {provider.name}</Text>
-          </View>
         </View>
 
-        {/* Kumanda ve Odak Durumu Bildirimi */}
-        <View style={styles.statusBox}>
-          <Text style={styles.statusText}>{statusMessage}</Text>
-        </View>
+        <CacheStatusBadge
+          source={dataSource}
+          fetchedAt={fetchedAt}
+          loading={loading && !homeData}
+        />
       </View>
 
       {loading && !homeData ? (
         <View style={styles.loadingContainer}>
+          <Pressable
+            focusable={true}
+            hasTVPreferredFocus={true}
+            android_disableSound={true}
+            accessible={false}
+            style={styles.loadingFocusAnchor}
+          />
           <ActivityIndicator size="large" color={Colors.primary} />
-          <Text style={styles.loadingText}>HDFilmCehennemi içerikleri yükleniyor...</Text>
+          <Text style={styles.loadingText}>İçerikler yükleniyor...</Text>
         </View>
       ) : homeData ? (
         <ScrollView
+          ref={scrollViewRef}
           style={styles.scrollContainer}
+          contentContainerStyle={styles.scrollContent}
+          onScroll={handleScroll}
+          scrollEventThrottle={150}
           showsVerticalScrollIndicator={false}
           removeClippedSubviews={false}
           focusable={false}
         >
-          {/* Netflix Hero Billboard */}
-          {activeBillboardItem ? (
-            <HeroBillboard
-              item={activeBillboardItem}
-              onPlayPress={handlePlayPress}
-              onDetailPress={handleDetailPress}
-              onFocus={(action) => setStatusMessage(`Odak: ${action}`)}
-            />
-          ) : null}
-
           {/* Sitenin Sekmelerinden Oluşturulan Netflix Satırları */}
-          {homeData.sections.map((section) => (
-            <HorizontalMediaRow
+          {homeData.sections.map((section, sectionIndex) => (
+            <View
               key={section.id}
-              title={section.title}
-              items={section.items}
-              onCardPress={handleCardPress}
-              onCardFocus={handleCardFocus}
-            />
+              onLayout={(e) => {
+                rowYOffsetsRef.current[sectionIndex] = e.nativeEvent.layout.y;
+              }}
+            >
+              <HorizontalMediaRow
+                title={section.title}
+                items={section.items}
+                sectionIndex={sectionIndex}
+                sidebarFocusTag={sidebarFocusTag}
+                autoFocusFirstCard={sectionIndex === firstNonEmptySectionIdx}
+                onCardPress={handleCardPress}
+                onCardFocus={handleCardFocus}
+                onRowFocus={handleRowFocus}
+              />
+            </View>
           ))}
 
           {/* Alt Bilgi */}
           <View style={styles.footer}>
             <Text style={styles.footerText}>
-              Adım 3c: Sol Menüden Filmler, Kategoriler, Diziler ve Arama'ya Geçebilirsiniz
+              {provider.supportsSeries === false
+                ? 'Sol Menüden Filmler, Kategoriler, Arama veya Kaynaklar ekranına geçebilirsiniz'
+                : 'Sol Menüden Filmler, Kategoriler, Diziler, Arama veya Kaynaklar ekranına geçebilirsiniz'}
             </Text>
           </View>
         </ScrollView>
@@ -193,19 +228,6 @@ const styles = StyleSheet.create({
     letterSpacing: 1.5,
     marginRight: 16,
   },
-  sourceBadge: {
-    backgroundColor: Colors.surfaceElevated,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: '#383838',
-  },
-  sourceText: {
-    color: Colors.textSecondary,
-    fontSize: 11,
-    fontWeight: '600',
-  },
   statusBox: {
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     paddingHorizontal: 14,
@@ -222,10 +244,19 @@ const styles = StyleSheet.create({
   scrollContainer: {
     flex: 1,
   },
+  scrollContent: {
+    paddingBottom: 96,
+  },
   loadingContainer: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  loadingFocusAnchor: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    opacity: 0,
   },
   loadingText: {
     color: Colors.textSecondary,

@@ -1,5 +1,5 @@
-import React, { useCallback, useRef } from 'react';
-import { FlatList, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { FlatList, StyleSheet, Text, TVFocusGuideView } from 'react-native';
 import { Colors } from '../theme/colors';
 import { MediaItem } from '../types/media';
 import { TVFocusableCard } from './TVFocusableCard';
@@ -11,29 +11,54 @@ const CARD_STEP = CARD_WIDTH + CARD_MARGIN; // 138 DP
 interface HorizontalMediaRowProps {
   title: string;
   items: MediaItem[];
+  sectionIndex?: number;
+  sidebarFocusTag?: number;
+  autoFocusFirstCard?: boolean;
   onCardPress: (item: MediaItem) => void;
   onCardFocus?: (item: MediaItem) => void;
+  onRowFocus?: (sectionIndex: number) => void;
 }
 
 const HorizontalMediaRowComponent: React.FC<HorizontalMediaRowProps> = ({
   title,
   items,
+  sectionIndex,
+  sidebarFocusTag,
+  autoFocusFirstCard = false,
   onCardPress,
   onCardFocus,
+  onRowFocus,
 }) => {
   const flatListRef = useRef<FlatList<MediaItem>>(null);
+  const [cardTags, setCardTags] = useState<Record<number, number | undefined>>({});
+
+  const handleCardTag = useCallback(
+    (index: number, tag: number | undefined) => {
+      setCardTags((prev) => (prev[index] === tag ? prev : { ...prev, [index]: tag }));
+    },
+    []
+  );
 
   // TV D-Pad Sağa/Sola Gezinme: Aktif seçili kartı daima satır başında (x = 0) sabit tut
   const handleCardFocus = useCallback(
-    (item: MediaItem, index: number) => {
-      const targetOffset = index * CARD_STEP;
-      flatListRef.current?.scrollToOffset({
-        offset: targetOffset,
-        animated: true,
-      });
+    (item: MediaItem, index?: number) => {
+      if (sectionIndex !== undefined) {
+        onRowFocus?.(sectionIndex);
+      }
+      if (index !== undefined) {
+        flatListRef.current?.scrollToOffset({
+          offset: index * CARD_STEP,
+          animated: true,
+        });
+      }
       onCardFocus?.(item);
     },
-    [onCardFocus]
+    [onCardFocus, onRowFocus, sectionIndex]
+  );
+
+  const extraData = useMemo(
+    () => ({ sidebarFocusTag, cardTags }),
+    [sidebarFocusTag, cardTags]
   );
 
   const renderCard = useCallback(
@@ -43,13 +68,18 @@ const HorizontalMediaRowComponent: React.FC<HorizontalMediaRowProps> = ({
         width={CARD_WIDTH}
         height={180}
         style={styles.cardSpacing}
+        hasTVPreferredFocus={Boolean(autoFocusFirstCard && index === 0)}
         isFirst={index === 0}
         isLast={index === items.length - 1}
+        cardIndex={index}
+        onCardNodeTag={handleCardTag}
+        nextFocusLeft={index === 0 ? sidebarFocusTag : cardTags[index - 1]}
+        nextFocusRight={index < items.length - 1 ? cardTags[index + 1] : undefined}
         onPress={onCardPress}
-        onFocus={() => handleCardFocus(item, index)}
+        onFocus={handleCardFocus}
       />
     ),
-    [onCardPress, handleCardFocus, items.length]
+    [autoFocusFirstCard, cardTags, handleCardFocus, handleCardTag, items.length, onCardPress, sidebarFocusTag]
   );
 
   const keyExtractor = useCallback((item: MediaItem) => item.id, []);
@@ -62,6 +92,7 @@ const HorizontalMediaRowComponent: React.FC<HorizontalMediaRowProps> = ({
       <FlatList
         ref={flatListRef}
         data={items}
+        extraData={extraData}
         renderItem={renderCard}
         keyExtractor={keyExtractor}
         horizontal

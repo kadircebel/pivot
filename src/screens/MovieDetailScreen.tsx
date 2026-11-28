@@ -18,13 +18,14 @@ import { MediaItem } from '../types/media';
 import { StreamResolverBridge } from '../components/StreamResolverBridge';
 import { TVVideoPlayer } from '../components/TVVideoPlayer';
 import { ExtractedStream, extractDirectStream } from '../services/streamExtractor';
+import { logError, logEvent } from '../services/appLogger';
 
-const IMAGE_HEADERS = {
-  'Referer': 'https://www.hdfilmcehennemi.nl/',
+const getImageHeaders = () => ({
+  'Referer': `${ProviderRegistry.getActiveProvider().baseUrl}/`,
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
   'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-};
+});
 
 interface MovieDetailScreenProps {
   movie: MediaItem;
@@ -130,6 +131,11 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
   useEffect(() => {
     let isMounted = true;
     const fetchDetails = async () => {
+      logEvent('MovieDetail', 'open', {
+        provider: provider.id,
+        title: movie.title,
+        url: movie.detailUrl,
+      });
       setLoading(true);
       try {
         const res = await provider.getDetails(movie.detailUrl);
@@ -139,6 +145,7 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
           if (res.backdropUrl) setBackdropUri(res.backdropUrl);
         }
       } catch (err) {
+        logError('MovieDetail', 'fetch_error', err, { url: movie.detailUrl });
         console.warn('MovieDetailScreen fetch error:', err);
       } finally {
         if (isMounted) setLoading(false);
@@ -231,10 +238,14 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
   );
 
   // StreamResolverBridge hata aldığında
-  const handleStreamError = useCallback((errorMsg: string) => {
-    setResolvingSource(null);
-    setResolvingError(errorMsg);
-  }, []);
+  const handleStreamError = useCallback(
+    (errorMsg: string) => {
+      logError('MovieDetail', 'stream_error', errorMsg, { url: movie.detailUrl });
+      setResolvingSource(null);
+      setResolvingError(errorMsg);
+    },
+    [movie.detailUrl]
+  );
 
   const sources = detail?.sources || [];
   const overviewText =
@@ -250,7 +261,7 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
       <ImageBackground
         source={
           backdropUri
-            ? { uri: backdropUri, headers: IMAGE_HEADERS }
+            ? { uri: backdropUri, headers: getImageHeaders() }
             : undefined
         }
         style={styles.backgroundImage}
@@ -294,7 +305,7 @@ export const MovieDetailScreen: React.FC<MovieDetailScreenProps> = ({
               {/* Sol: Büyük Poster */}
               <View style={styles.posterContainer}>
                 <Image
-                  source={{ uri: posterUri, headers: IMAGE_HEADERS }}
+                  source={{ uri: posterUri, headers: getImageHeaders() }}
                   style={styles.posterImage}
                   resizeMode="cover"
                   onError={() => {

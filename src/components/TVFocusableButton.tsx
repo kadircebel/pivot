@@ -7,6 +7,7 @@ interface TVFocusableButtonProps {
   iconText?: string;
   variant?: 'primary' | 'secondary';
   hasTVPreferredFocus?: boolean;
+  nextFocusLeft?: number;
   onPress: () => void;
   onFocus?: () => void;
 }
@@ -16,6 +17,7 @@ export const TVFocusableButton: React.FC<TVFocusableButtonProps> = ({
   iconText,
   variant = 'primary',
   hasTVPreferredFocus = false,
+  nextFocusLeft,
   onPress,
   onFocus,
 }) => {
@@ -27,6 +29,8 @@ export const TVFocusableButton: React.FC<TVFocusableButtonProps> = ({
     <Pressable
       hasTVPreferredFocus={hasTVPreferredFocus}
       focusable={true}
+      android_disableSound={true}
+      nextFocusLeft={nextFocusLeft}
       onFocus={() => {
         setIsFocused(true);
         onFocus?.();

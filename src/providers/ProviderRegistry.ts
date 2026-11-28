@@ -1,14 +1,25 @@
 import { IMovieSourceProvider } from '../core/interfaces/IMovieSourceProvider';
+import { FilmizleBabamProvider } from './filmizlebabam/FilmizleBabamProvider';
+import { FilmmoduCafeProvider } from './filmmoducafe/FilmmoduCafeProvider';
+import { FilmmoduProvider } from './filmmodu/FilmmoduProvider';
 import { HdFilmCehennemiProvider } from './hdfilmcehennemi/HdFilmCehennemiProvider';
+import { IzleFilmProvider } from './izlefilm/IzleFilmProvider';
+import { OneTwoThreeMoviesProvider } from './onetwothree/OneTwoThreeMoviesProvider';
+import { Sine5Provider } from './sine5/Sine5Provider';
 
 class ProviderRegistryService {
   private providers: Map<string, IMovieSourceProvider> = new Map();
-  private activeProviderId: string = 'hdfilmcehennemi';
+  private activeProviderId: string = 'filmmoducafe';
 
   constructor() {
-    // Varsayılan aktif sağlayıcıyı kaydet
-    const defaultProvider = new HdFilmCehennemiProvider();
-    this.register(defaultProvider);
+    // Kayıtlı çoklu kaynak sağlayıcıları ekle
+    this.register(new FilmmoduCafeProvider());
+    this.register(new FilmmoduProvider());
+    this.register(new FilmizleBabamProvider());
+    this.register(new Sine5Provider());
+    this.register(new IzleFilmProvider());
+    this.register(new HdFilmCehennemiProvider());
+    this.register(new OneTwoThreeMoviesProvider());
   }
 
   register(provider: IMovieSourceProvider): void {

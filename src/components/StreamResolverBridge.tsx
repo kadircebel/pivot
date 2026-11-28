@@ -6,6 +6,7 @@ import {
   SubtitleTrack,
   resolveSubtitleNameAndLanguage,
 } from '../services/streamExtractor';
+import { logError, logEvent } from '../services/appLogger';
 
 const WebView = RNWebViewComponent as any;
 
@@ -28,11 +29,17 @@ const INJECTED_EXTRACTOR_JS = `
 
     function isStreamUrl(url) {
       if (!url || typeof url !== 'string') return false;
-      var u = url.toLowerCase();
-      return u.includes('.m3u8') || u.includes('.mp4') || u.includes('master.txt') || u.includes('.txt');
+      var u = url.trim().toLowerCase();
+      if (!(u.indexOf('http://') === 0 || u.indexOf('https://') === 0 || u.indexOf('//') === 0)) {
+        return false;
+      }
+      if (/\.(jpg|jpeg|png|webp|gif|svg|css|js)(?:[?#]|$)/i.test(u)) {
+        return false;
+      }
+      return true;
     }
 
-    function postSuccess(streamUrl, rawTracks) {
+    function postSuccess(streamUrl, rawTracks, streamType) {
       if (isResolved || !streamUrl) return;
       isResolved = true;
 
@@ -40,8 +47,9 @@ const INJECTED_EXTRACTOR_JS = `
       try {
         if (Array.isArray(rawTracks)) {
           rawTracks.forEach(function(t, idx) {
-            if (t.file && (t.kind === 'captions' || t.kind === 'subtitles' || !t.kind)) {
-              var sUrl = t.file;
+            var rawFile = t.file || t.src;
+            if (rawFile && (t.kind === 'captions' || t.kind === 'subtitles' || !t.kind)) {
+              var sUrl = rawFile;
               if (sUrl.startsWith('//')) {
                 sUrl = 'https:' + sUrl;
               } else if (sUrl.startsWith('/')) {
@@ -49,7 +57,7 @@ const INJECTED_EXTRACTOR_JS = `
               }
               subtitles.push({
                 title: t.label || t.name || '',
-                language: t.language || '',
+                language: t.language || t.lang || '',
                 uri: sUrl,
                 index: idx
               });
@@ -67,6 +75,7 @@ const INJECTED_EXTRACTOR_JS = `
       window.ReactNativeWebView.postMessage(JSON.stringify({
         status: 'SUCCESS',
         streamUrl: finalStream,
+        streamType: (typeof streamType === 'string' ? streamType.toLowerCase() : ''),
         subtitles: subtitles
       }));
     }
@@ -79,6 +88,8 @@ const INJECTED_EXTRACTOR_JS = `
         if (typeof window.jwplayer === 'function') {
           var players = [
             window.player,
+            window.jwplayer('my-video_jw'),
+            window.jwplayer('emplayer'),
             window.jwplayer('videoplayer'),
             window.jwplayer('player'),
             window.jwplayer(0),
@@ -91,28 +102,43 @@ const INJECTED_EXTRACTOR_JS = `
 
             if (typeof p.getPlaylist === 'function') {
               var pl = p.getPlaylist();
-              if (pl && pl[0] && isStreamUrl(pl[0].file)) {
-                postSuccess(pl[0].file, pl[0].tracks);
-                return;
+              if (pl && pl[0]) {
+                var plSrc = pl[0].sources && pl[0].sources[0];
+                var plFile = pl[0].file || (plSrc && plSrc.file);
+                var plType = pl[0].type || (plSrc && plSrc.type) || '';
+                if (isStreamUrl(plFile)) {
+                  postSuccess(plFile, pl[0].tracks, plType);
+                  return;
+                }
               }
             }
             if (typeof p.getConfig === 'function') {
               var cfg = p.getConfig();
               if (cfg && isStreamUrl(cfg.file)) {
-                postSuccess(cfg.file, cfg.tracks);
+                postSuccess(cfg.file, cfg.tracks, cfg.type || '');
                 return;
               }
-              if (cfg && cfg.playlist && cfg.playlist[0] && isStreamUrl(cfg.playlist[0].file)) {
-                postSuccess(cfg.playlist[0].file, cfg.playlist[0].tracks);
-                return;
+              if (cfg && cfg.playlist && cfg.playlist[0]) {
+                var cfgItem = cfg.playlist[0];
+                var cfgSrc = cfgItem.sources && cfgItem.sources[0];
+                var cfgFile = cfgItem.file || (cfgSrc && cfgSrc.file);
+                var cfgType = cfgItem.type || (cfgSrc && cfgSrc.type) || cfg.type || '';
+                if (isStreamUrl(cfgFile)) {
+                  postSuccess(cfgFile, cfgItem.tracks, cfgType);
+                  return;
+                }
               }
             }
           }
         }
       } catch(e) {}
 
-      // 2. Global rplayer / zk6iy / configs değişkenleri
+      // 2. Global rplayer / zk6iy / configs / __PLAYER__ değişkenleri
       try {
+        if (window.__PLAYER__ && isStreamUrl(window.__PLAYER__.stream)) {
+          postSuccess(window.__PLAYER__.stream, window.__PLAYER__.subs || [], 'hls');
+          return;
+        }
         if (typeof window.zk6iy === 'string' && isStreamUrl(window.zk6iy)) {
           var tracks = (window.configs && window.configs.tracks) || [];
           postSuccess(window.zk6iy, tracks);
@@ -178,8 +204,10 @@ export const StreamResolverBridge: React.FC<StreamResolverBridgeProps> = React.m
     const timeoutRef = useRef<any>(null);
 
     useEffect(() => {
+      logEvent('StreamBridge', 'start', { embedUrl, sourceName });
       // Güvenlik zaman aşımı (12 saniye)
       timeoutRef.current = setTimeout(() => {
+        logError('StreamBridge', 'timeout', undefined, { embedUrl, sourceName });
         onError('Kaynak bağlantısı zaman aşımına uğradı.');
       }, 12000);
 
@@ -188,7 +216,7 @@ export const StreamResolverBridge: React.FC<StreamResolverBridgeProps> = React.m
           clearTimeout(timeoutRef.current);
         }
       };
-    }, [onError]);
+    }, [onError, embedUrl, sourceName]);
 
     const handleMessage = (event: any) => {
       if (timeoutRef.current) {
@@ -244,10 +272,29 @@ export const StreamResolverBridge: React.FC<StreamResolverBridgeProps> = React.m
             return a.title.localeCompare(b.title);
           });
 
+          const originMatch = /^(https?:\/\/[^/]+)/i.exec(embedUrl);
+          const streamReferer = originMatch ? `${originMatch[1]}/` : refererUrl;
+          const rawType = String(data.streamType || '').toLowerCase();
+          const detectedType: 'm3u8' | 'mp4' | undefined =
+            rawType === 'hls' || rawType === 'm3u8'
+              ? 'm3u8'
+              : rawType === 'mp4'
+                ? 'mp4'
+                : undefined;
+
+          logEvent('StreamBridge', 'resolved', {
+            embedUrl,
+            streamUrl: data.streamUrl,
+            streamType: detectedType || 'auto',
+            subCount: subtitles.length,
+          });
+
           onResolved({
             streamUrl: data.streamUrl,
+            streamType: detectedType,
             headers: {
-              Referer: embedUrl.startsWith('http') ? embedUrl : refererUrl,
+              Accept: '*/*',
+              Referer: streamReferer,
               'User-Agent':
                 'Mozilla/5.0 (Linux; Android 11; Television_1080p) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             },
@@ -255,9 +302,14 @@ export const StreamResolverBridge: React.FC<StreamResolverBridgeProps> = React.m
             sourceName: sourceName || 'Kaynak',
           });
         } else {
+          logError('StreamBridge', 'failed', data.message, {
+            embedUrl,
+            status: data.status,
+          });
           onError(data.message || 'Video kaynağı çözülemedi.');
         }
       } catch (err) {
+        logError('StreamBridge', 'parse_error', err, { embedUrl });
         onError('Geçersiz veri yanıtı.');
       }
     };
@@ -275,6 +327,17 @@ export const StreamResolverBridge: React.FC<StreamResolverBridgeProps> = React.m
           }}
           injectedJavaScript={INJECTED_EXTRACTOR_JS}
           onMessage={handleMessage}
+          onError={(syntheticEvent: any) => {
+            logError('StreamBridge', 'webview_error', syntheticEvent?.nativeEvent?.description, {
+              embedUrl,
+            });
+          }}
+          onHttpError={(syntheticEvent: any) => {
+            logError('StreamBridge', 'webview_http_error', undefined, {
+              embedUrl,
+              status: syntheticEvent?.nativeEvent?.statusCode,
+            });
+          }}
           javaScriptEnabled={true}
           domStorageEnabled={true}
           mediaPlaybackRequiresUserAction={false}
